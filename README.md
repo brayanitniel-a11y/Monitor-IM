@@ -14,7 +14,7 @@ Revisa ISSSTE, IMSS e IMSS-Bienestar a las **7:00 y 18:45**, detecta IM nuevas, 
 sudo mkdir -p /opt/monitor-im && sudo chown $USER /opt/monitor-im
 cp -r . /opt/monitor-im && cd /opt/monitor-im
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
-.venv/bin/playwright install chromium        # opcional: solo si IMSS-Bienestar no sirve el listado en HTML simple
+.venv/bin/playwright install --with-deps chromium   # necesario: IMSS-Bienestar arma su tabla en el navegador
 cp .env.example .env && nano .env            # token y chat de Telegram
 ```
 
@@ -30,6 +30,12 @@ Corre esto una vez en el servidor y revisa la salida (cada sitio se comporta dis
 
 - `issste`: debe listar IM y, de la primera subpágina, un anexo técnico y un FOCON. Si no, mándame `state/descubrir/issste/*.html`.
 - `bienestar`: debe listar las IM del día (hoy unas 30) con sus fechas y su enlace .zip. Dice si bastó el HTML simple o si tuvo que usar navegador; si no encuentra nada, mándame `state/descubrir/bienestar/*.html`.
+
+Prueba de descarga real (baja las 2 primeras IM de cada fuente a `descargas/_prueba/`, sin Telegram ni estado):
+
+```bash
+.venv/bin/python monitor_im.py --probar-descarga
+```
 
 Luego una prueba sin enviar ni marcar nada:
 

@@ -31,6 +31,10 @@ jobs:
         if: always()
         run: python monitor_im.py --descubrir bienestar
 
+      - name: Probar descarga real (2 primeras IM por fuente; no envía ni marca)
+        if: always()
+        run: python monitor_im.py --probar-descarga
+
       - name: Dry-run (detecta y descarga, no envía ni marca)
         if: always()
         run: python monitor_im.py --dry-run --sin-espera

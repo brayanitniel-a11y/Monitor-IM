@@ -303,7 +303,9 @@ def parse_issste_attachments(html: str, base_url: str) -> tuple[list[tuple[str, 
 BIENESTAR_ROW = re.compile(
     r"^\s*(?:\d+\s*:\s*|\d+\s+)?(?P<code>[^:]+?)\s*:\s*(?P<title>.+?)\s+FECHA DE ENV[ÍI]O DE SOLICITUD\s*:\s*(?P<envio>.+?)"
     r"\s+FECHA L[ÍI]MITE DE RECEPCI[ÓO]N\s*:\s*(?P<limite>.+?)"
-    r"\s+FECHA L[ÍI]MITE DE RECEPCI[ÓO]N DE DUDAS\s*:\s*(?P<dudas>.+?)(?:\s+DESCARGAR)?\s*$",
+    r"\s+FECHA L[ÍI]MITE DE RECEPCI[ÓO]N DE DUDAS\s*:\s*(?P<dudas>.+?)"
+    r"(?:\s+FECHA L[ÍI]MITE DE RECEPCI[ÓO]N POR AMPLIACI[ÓO]N DE PLAZO\s*:\s*(?P<ampl>.+?))?"
+    r"(?:\s+DESCARGAR)?\s*$",
     re.I | re.S)
 
 
@@ -326,6 +328,8 @@ def parse_bienestar(html: str, base_url: str = BIENESTAR_INDEX_URL) -> list[Item
             code, title = m["code"].strip(), m["title"].strip()
             meta = {"fecha_envio": m["envio"].strip(), "limite_recepcion": m["limite"].strip(),
                     "limite_dudas": m["dudas"].strip()}
+            if m["ampl"]:
+                meta["ampliacion_plazo"] = m["ampl"].strip()
         else:
             code, title, meta = Path(urlparse(url).path).stem, text[:200], {}
         key = norm(code)
@@ -416,6 +420,26 @@ def discover(slug: str, session) -> None:
     print(f"Archivos de diagnóstico en {out}")
 
 
+def probe_downloads(session, per_source: int = 2) -> None:
+    """Descarga de verdad las primeras IM de cada fuente (sin Telegram ni estado) para validar."""
+    for slug, cls in SOURCES.items():
+        src = cls(session)
+        print(f"== {src.name}")
+        try:
+            items = src.list_items(max_pages=1)[:per_source]
+            for it in items:
+                try:
+                    files = src.fetch_files(it, DOWNLOAD_DIR / "_prueba" / slug / safe_name(it.key.strip("/").replace("/", "_")))
+                    print(f"  OK  {it.title[:70]} -> {[f'{f.name} ({f.stat().st_size} bytes)' for f in files]}"
+                          + ("" if files else f"  SIN anexo técnico/FOCON; otros adjuntos: {it.meta.get('otros_adjuntos')}"))
+                except Exception as e:
+                    print(f"  ERROR {it.title[:70]} -> {type(e).__name__}: {e}")
+        except Exception as e:
+            print(f"  ERROR al listar: {type(e).__name__}: {e}")
+        finally:
+            src.close()
+
+
 # ------------------------------------------------------------------ principal
 def run_source(cls, state: State, tg: Telegram | None, session, args) -> None:
     src = cls(session)
@@ -495,6 +519,8 @@ def main() -> int:
     ap.add_argument("--fuente", choices=SOURCES)
     ap.add_argument("--descubrir", choices=SOURCES)
     ap.add_argument("--sin-espera", action="store_true", help="omite la espera aleatoria inicial")
+    ap.add_argument("--probar-descarga", action="store_true",
+                    help="descarga las 2 primeras IM de cada fuente a descargas/_prueba (sin Telegram ni estado)")
     args = ap.parse_args()
 
     LOG_DIR.mkdir(exist_ok=True)
@@ -504,6 +530,9 @@ def main() -> int:
 
     if args.descubrir:
         discover(args.descubrir, session)
+        return 0
+    if args.probar_descarga:
+        probe_downloads(session)
         return 0
 
     STATE_DIR.mkdir(exist_ok=True)

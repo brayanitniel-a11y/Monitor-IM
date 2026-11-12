@@ -69,12 +69,22 @@ BIENESTAR_HTML = """
   <b>FECHA LÍMITE DE RECEPCIÓN:</b> 18 de noviembre de 2026, 11:00<br>
   <b>FECHA LÍMITE DE RECEPCIÓN DE DUDAS:</b> 13 de noviembre de 2026, 11:00</td>
  <td><a href="https://stapubliccdn01.blob.core.windows.net/c/investigaciones_mercado/IM-CSG-113-2026.zip">DESCARGAR</a></td></tr>
+<tr><th>4:</th>
+ <td><b>IM-CSG-097-2026:</b> SERVICIO INTEGRAL DE INSTALACIÓN<br>
+  <b>FECHA DE ENVÍO DE SOLICITUD:</b> 21 de octubre de 2026, 15:05<br>
+  <b>FECHA LÍMITE DE RECEPCIÓN:</b> 2 de noviembre de 2026, 11:00<br>
+  <b>FECHA LÍMITE DE RECEPCIÓN DE DUDAS:</b> 27 de octubre de 2026, 11:00<br>
+  <b>FECHA LÍMITE DE RECEPCIÓN POR AMPLIACIÓN DE PLAZO:</b> 10 de noviembre de 2026, 18:00</td>
+ <td><a href="https://stapubliccdn01.blob.core.windows.net/c/investigaciones_mercado/IM-CSG-097-2026.zip">DESCARGAR</a></td></tr>
 </table>"""
 
 
 def test_bienestar():
     items = m.parse_bienestar(BIENESTAR_HTML)
-    assert [i.key for i in items] == ["im 223", "chraei im26 213", "im csg 113 2026"], [i.key for i in items]
+    assert [i.key for i in items] == ["im 223", "chraei im26 213", "im csg 113 2026", "im csg 097 2026"], [i.key for i in items]
+    assert items[3].meta["limite_dudas"] == "27 de octubre de 2026, 11:00", items[3].meta
+    assert items[3].meta["ampliacion_plazo"] == "10 de noviembre de 2026, 18:00", items[3].meta
+    assert "ampliacion_plazo" not in items[0].meta
     assert items[0].meta == {"fecha_envio": "12 de noviembre de 2026, 13:32",
                              "limite_recepcion": "18 de noviembre de 2026, 10:00",
                              "limite_dudas": "16 de noviembre de 2026, 10:00"}, items[0].meta
