@@ -48,6 +48,41 @@ def test_issste_attachments():
     assert len(wanted) == 2 and others == ["Oficio de solicitud"], (wanted, others)
 
 
+BIENESTAR_HTML = """
+<table><tr><th>1</th><td>Reglas de operación</td><td><a href="assets/doc/x.pdf">PDF</a></td></tr></table>
+<table>
+<tr><th>1:</th>
+ <td><b>IM-223:</b> SERVICIO MÉDICO SUBROGADO DE LABORATORIO CLINICO 2026<br>
+  <b>FECHA DE ENVÍO DE SOLICITUD:</b> 12 de noviembre de 2026, 13:32<br>
+  <b>FECHA LÍMITE DE RECEPCIÓN:</b> 18 de noviembre de 2026, 10:00<br>
+  <b>FECHA LÍMITE DE RECEPCIÓN DE DUDAS:</b> 16 de noviembre de 2026, 10:00</td>
+ <td><a href="https://stapubliccdn01.blob.core.windows.net/c/investigaciones_mercado/IM-223-2026.zip">DESCARGAR</a></td></tr>
+<tr><th>2:</th>
+ <td><b>CHRAEI-IM26-213:</b> “Servicio Médico Integral de Laboratorio Clínico para el ejercicio 2027”<br>
+  <b>FECHA DE ENVÍO DE SOLICITUD:</b> 10 de noviembre de 2026, 10:00<br>
+  <b>FECHA LÍMITE DE RECEPCIÓN:</b> 17 de noviembre de 2026, 10:00<br>
+  <b>FECHA LÍMITE DE RECEPCIÓN DE DUDAS:</b> 13 de noviembre de 2026, 10:00</td>
+ <td><a href="https://stapubliccdn01.blob.core.windows.net/c/investigaciones_mercado/CHRAEI-IM26-213.zip">DESCARGAR</a></td></tr>
+<tr><th>3:</th>
+ <td><b>IM-CSG-113-2026:</b> SERVICIO DE MANTENIMIENTO: FOSA SÉPTICA Y BIODIGESTOR<br>
+  <b>FECHA DE ENVÍO DE SOLICITUD:</b> 11 de noviembre de 2026, 19:29<br>
+  <b>FECHA LÍMITE DE RECEPCIÓN:</b> 18 de noviembre de 2026, 11:00<br>
+  <b>FECHA LÍMITE DE RECEPCIÓN DE DUDAS:</b> 13 de noviembre de 2026, 11:00</td>
+ <td><a href="https://stapubliccdn01.blob.core.windows.net/c/investigaciones_mercado/IM-CSG-113-2026.zip">DESCARGAR</a></td></tr>
+</table>"""
+
+
+def test_bienestar():
+    items = m.parse_bienestar(BIENESTAR_HTML)
+    assert [i.key for i in items] == ["im 223", "chraei im26 213", "im csg 113 2026"], [i.key for i in items]
+    assert items[0].meta == {"fecha_envio": "12 de noviembre de 2026, 13:32",
+                             "limite_recepcion": "18 de noviembre de 2026, 10:00",
+                             "limite_dudas": "16 de noviembre de 2026, 10:00"}, items[0].meta
+    assert items[0].title.startswith("IM-223: SERVICIO MÉDICO SUBROGADO")
+    assert items[0].url.endswith("/investigaciones_mercado/IM-223-2026.zip")
+    assert "FOSA SÉPTICA" in items[2].title and items[2].meta["limite_dudas"].startswith("13 de noviembre")
+
+
 def test_only_new_and_baseline():
     with tempfile.TemporaryDirectory() as d:
         st = m.State(Path(d) / "t.db")

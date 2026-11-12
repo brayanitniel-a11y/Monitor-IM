@@ -6,7 +6,7 @@ Revisa ISSSTE, IMSS e IMSS-Bienestar a las **7:00 y 18:45**, detecta IM nuevas, 
 |---|---|
 | ISSSTE | Solo **anexo técnico** y **FOCON / FO CON** de la subpágina |
 | IMSS | El zip/rar de la IM (el enlace del listado) |
-| IMSS-Bienestar | El zip del botón de descarga; el aviso incluye fecha de envío, límite de recepción y límite de dudas |
+| IMSS-Bienestar | El zip del enlace DESCARGAR (directo); el aviso incluye fecha de envío, límite de recepción y límite de dudas |
 
 ## Instalación (servidor Linux)
 
@@ -14,13 +14,13 @@ Revisa ISSSTE, IMSS e IMSS-Bienestar a las **7:00 y 18:45**, detecta IM nuevas, 
 sudo mkdir -p /opt/monitor-im && sudo chown $USER /opt/monitor-im
 cp -r . /opt/monitor-im && cd /opt/monitor-im
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
-.venv/bin/playwright install chromium        # solo para IMSS-Bienestar
+.venv/bin/playwright install chromium        # opcional: solo si IMSS-Bienestar no sirve el listado en HTML simple
 cp .env.example .env && nano .env            # token y chat de Telegram
 ```
 
 ## Validar antes de programar (importante)
 
-ISSSTE e IMSS-Bienestar se escribieron sin poder abrir esos sitios desde donde se construyó, así que corre esto una vez y revisa la salida:
+Corre esto una vez en el servidor y revisa la salida (cada sitio se comporta distinto según desde dónde se acceda):
 
 ```bash
 .venv/bin/python monitor_im.py --descubrir imss
@@ -29,7 +29,7 @@ ISSSTE e IMSS-Bienestar se escribieron sin poder abrir esos sitios desde donde s
 ```
 
 - `issste`: debe listar IM y, de la primera subpágina, un anexo técnico y un FOCON. Si no, mándame `state/descubrir/issste/*.html`.
-- `bienestar`: debe decir "Filas de tabla: 30" (o el número del día). Si dice 0, mándame `render.html`, `pantalla.png` y las URL JSON que imprime; con eso se cambia a leer la API directa.
+- `bienestar`: debe listar las IM del día (hoy unas 30) con sus fechas y su enlace .zip. Dice si bastó el HTML simple o si tuvo que usar navegador; si no encuentra nada, mándame `state/descubrir/bienestar/*.html`.
 
 Luego una prueba sin enviar ni marcar nada:
 

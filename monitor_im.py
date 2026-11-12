@@ -300,77 +300,84 @@ def parse_issste_attachments(html: str, base_url: str) -> tuple[list[tuple[str, 
     return wanted, others
 
 
+BIENESTAR_ROW = re.compile(
+    r"^\s*(?:\d+\s*:\s*|\d+\s+)?(?P<code>[^:]+?)\s*:\s*(?P<title>.+?)\s+FECHA DE ENV[ÍI]O DE SOLICITUD\s*:\s*(?P<envio>.+?)"
+    r"\s+FECHA L[ÍI]MITE DE RECEPCI[ÓO]N\s*:\s*(?P<limite>.+?)"
+    r"\s+FECHA L[ÍI]MITE DE RECEPCI[ÓO]N DE DUDAS\s*:\s*(?P<dudas>.+?)(?:\s+DESCARGAR)?\s*$",
+    re.I | re.S)
+
+
+def parse_bienestar(html: str, base_url: str = BIENESTAR_INDEX_URL) -> list[Item]:
+    """La página tiene ~34 tablas ocultas; las IM son las filas con fechas y un enlace DESCARGAR."""
+    soup = BeautifulSoup(html, "lxml")
+    items, seen = [], set()
+    for tr in soup.find_all("tr"):
+        if tr.find("tr"):
+            continue
+        a = tr.find("a", href=True)
+        if not a or "descargar" not in norm(a.get_text()):
+            continue
+        text = " ".join(tr.get_text(" ").split())
+        if "fecha" not in text.lower():
+            continue
+        url = urljoin(base_url, a["href"].strip().replace("\\", "/"))
+        m = BIENESTAR_ROW.match(text)
+        if m:
+            code, title = m["code"].strip(), m["title"].strip()
+            meta = {"fecha_envio": m["envio"].strip(), "limite_recepcion": m["limite"].strip(),
+                    "limite_dudas": m["dudas"].strip()}
+        else:
+            code, title, meta = Path(urlparse(url).path).stem, text[:200], {}
+        key = norm(code)
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        items.append(Item("IMSS-Bienestar", key, f"{code}: {title}", url, meta))
+    return items
+
+
 class Bienestar:
-    """El listado se arma en la página (tabla); la descarga es un botón que entrega un zip.
-    Se usa Playwright porque el HTML estático no trae las filas. Validar con --descubrir bienestar."""
+    """Cada IM trae un enlace DESCARGAR directo al zip. Primero se intenta con HTML simple;
+    solo si el listado no viene en el HTML se usa un navegador (Playwright) para renderizarlo."""
     name = "IMSS-Bienestar"
     slug = "bienestar"
 
     def __init__(self, session, **_):
         self.s = session
-        self._pw = self._browser = self.page = None
-        self.rows = {}
-
-    def _open(self):
-        from playwright.sync_api import sync_playwright
-        self._pw = sync_playwright().start()
-        self._browser = self._pw.chromium.launch(headless=True)
-        ctx = self._browser.new_context(accept_downloads=True, user_agent=UA)
-        self.page = ctx.new_page()
-        self.page.set_default_timeout(30000)
-        url = os.environ.get("BIENESTAR_LIST_URL") or BIENESTAR_INDEX_URL
-        self.page.goto(url, wait_until="domcontentloaded")
-        if not os.environ.get("BIENESTAR_LIST_URL"):
-            self.page.get_by_text(re.compile(r"investigaciones\s+de\s+mercado", re.I)).first.click()
-        self.page.wait_for_selector("table tr td", timeout=30000)
-
-    def _pick_table(self):
-        """La página tiene varias tablas: se elige la que tiene encabezados de solicitudes de IM."""
-        tables = self.page.locator("table").all()
-        for t in tables:
-            head = norm(" ".join((t.locator("tr").first.text_content() or "").split()))
-            if "solicitud" in head and ("dudas" in head or "recepcion" in head):
-                return t
-        log.warning("IMSS-Bienestar: no encontré la tabla por encabezados; uso la de más filas")
-        return max(tables, key=lambda t: t.locator("tr").count())
 
     def list_items(self, **_) -> list[Item]:
-        self._open()
-        items = []
-        for idx, tr in enumerate(self._pick_table().locator("tr").all()):
-            cells = [" ".join(c.inner_text().split()) for c in tr.locator("td").all()]
-            if len(cells) < 5:
-                continue
-            consecutivo, solicitud, f_envio, f_limite, f_dudas = cells[:5]
-            key = norm(solicitud)[:160]
-            if not key:
-                continue
-            item = Item("IMSS-Bienestar", key, solicitud, meta={
-                "consecutivo": consecutivo, "fecha_envio": f_envio,
-                "limite_recepcion": f_limite, "limite_dudas": f_dudas})
-            self.rows[key] = tr
-            items.append(item)
-        return items
+        url = os.environ.get("BIENESTAR_LIST_URL") or BIENESTAR_INDEX_URL
+        r = self.s.get(url, timeout=(15, 60))
+        r.raise_for_status()
+        items = parse_bienestar(r.text, url)
+        if items:
+            return items
+        log.info("IMSS-Bienestar: el HTML simple no trae el listado; uso navegador")
+        return parse_bienestar(self._render(url), url)
+
+    def _render(self, url: str) -> str:
+        from playwright.sync_api import sync_playwright
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(headless=True)
+            try:
+                page = browser.new_context(user_agent=UA).new_page()
+                page.set_default_timeout(30000)
+                page.goto(url, wait_until="domcontentloaded")
+                try:
+                    page.get_by_text(re.compile(r"investigaciones\s+de\s+mercado", re.I)).first.click(timeout=5000)
+                except Exception:
+                    pass
+                page.wait_for_selector("text=DESCARGAR", state="attached", timeout=30000)
+                return page.content()
+            finally:
+                browser.close()
 
     def fetch_files(self, item: Item, dest: Path) -> list[Path]:
-        dest.mkdir(parents=True, exist_ok=True)
-        row = self.rows[item.key]
-        target = row.locator("a, button").last
-        with self.page.expect_download(timeout=120000) as dl:
-            target.click()
-        d = dl.value
-        path = dest / safe_name(d.suggested_filename)
-        d.save_as(path)
         polite_pause()
-        return [path]
+        return [download(self.s, item.url, dest)]
 
     def close(self):
-        for obj in (self._browser, self._pw):
-            try:
-                if obj:
-                    obj.close() if hasattr(obj, "close") else obj.stop()
-            except Exception:
-                pass
+        pass
 
 
 SOURCES = {c.slug: c for c in (Issste, Imss, Bienestar)}
@@ -394,49 +401,18 @@ def discover(slug: str, session) -> None:
             wanted, others = parse_issste_attachments(sub.text, items[0].url)
             print(f"Subpágina de ejemplo: {items[0].url}\n  anexo técnico/FOCON: {wanted}\n  otros: {others}")
     else:
-        from playwright.sync_api import sync_playwright
-        with sync_playwright() as pw:
-            b = pw.chromium.launch(headless=True)
-            page = b.new_context(user_agent=UA).new_page()
-            json_urls, reqs = [], []
-            page.on("response", lambda resp: json_urls.append(resp.url)
-                    if "json" in (resp.headers.get("content-type") or "") else None)
-            page.on("request", lambda r: reqs.append(f"{r.method} {r.url}")
-                    if r.resource_type in ("xhr", "fetch") else None)
-            page.goto(BIENESTAR_INDEX_URL, wait_until="networkidle")
-            page.get_by_text(re.compile(r"investigaciones\s+de\s+mercado", re.I)).first.click()
-            page.wait_for_timeout(5000)
-            (out / "render.html").write_text(page.content(), encoding="utf-8")
-            page.screenshot(path=str(out / "pantalla.png"), full_page=True)
-            print("URL actual:", page.url)
-            print("Frames:", [f.url for f in page.frames])
-            tables = page.locator("table")
-            print("Tablas:", tables.count(), "| filas totales:", page.locator("table tr").count())
-            for ti in range(min(tables.count(), 20)):
-                t = tables.nth(ti)
-                rows = t.locator("tr")
-                head = " | ".join(" ".join((c.text_content() or "").split())
-                                  for c in t.locator("th").all()[:8])
-                print(f"- tabla {ti}: filas={rows.count()} visible={t.is_visible()} encabezado=[{head}]")
-                shown = 0
-                for ri in range(rows.count()):
-                    tds = rows.nth(ri).locator("td")
-                    if tds.count() == 0:
-                        continue
-                    cells = [" ".join((c.text_content() or "").split())[:60] for c in tds.all()]
-                    ctrl = rows.nth(ri).locator("a, button").evaluate_all(
-                        "els => els.map(e => e.tagName + ' [' + (e.textContent||'').trim().slice(0,20)"
-                        " + '] href=' + (e.getAttribute('href')||'')"
-                        " + ' onclick=' + (e.getAttribute('onclick')||'').slice(0,80))")
-                    print("    fila", ri, cells, ctrl)
-                    shown += 1
-                    if shown == 2:
-                        break
-            paging = page.get_by_text(re.compile(r"mostrando|registros|entradas|siguiente", re.I)).all_inner_texts()
-            print("Texto de paginación:", [" ".join(p.split())[:80] for p in paging[:6]])
-            print("Peticiones XHR/fetch:", *reqs[:30], sep="\n  ")
-            print("Respuestas JSON vistas:", *json_urls, sep="\n  ")
-            b.close()
+        r = session.get(BIENESTAR_INDEX_URL, timeout=(15, 60))
+        (out / "listado.html").write_text(r.text, encoding="utf-8")
+        items = parse_bienestar(r.text)
+        print(f"HTTP {r.status_code} | HTML simple: {len(items)} IM")
+        if not items:
+            print("El HTML simple no trae el listado; probando con navegador (Playwright)...")
+            html = Bienestar(session)._render(BIENESTAR_INDEX_URL)
+            (out / "render.html").write_text(html, encoding="utf-8")
+            items = parse_bienestar(html)
+            print(f"Navegador: {len(items)} IM")
+        for i in items[:10]:
+            print(f"  {i.key} | {i.title[:90]} | {i.meta} | {i.url}")
     print(f"Archivos de diagnóstico en {out}")
 
 
