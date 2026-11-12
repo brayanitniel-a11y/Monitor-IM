@@ -1,0 +1,46 @@
+name: Probar monitor IM
+
+# Solo manual: Actions -> "Probar monitor IM" -> Run workflow.
+# No envía nada a Telegram ni marca IM como vistas (usa --dry-run y --descubrir).
+on:
+  workflow_dispatch:
+
+jobs:
+  probar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - run: playwright install --with-deps chromium
+
+      - name: Pruebas unitarias
+        run: python tests/test_parsers.py
+
+      - name: Descubrir IMSS
+        if: always()
+        run: python monitor_im.py --descubrir imss
+      - name: Descubrir ISSSTE
+        if: always()
+        run: python monitor_im.py --descubrir issste
+      - name: Descubrir IMSS-Bienestar
+        if: always()
+        run: python monitor_im.py --descubrir bienestar
+
+      - name: Dry-run (detecta y descarga, no envía ni marca)
+        if: always()
+        run: python monitor_im.py --dry-run --sin-espera
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: diagnostico-im
+          path: |
+            state/descubrir/
+            descargas/
+            logs/
+          if-no-files-found: warn

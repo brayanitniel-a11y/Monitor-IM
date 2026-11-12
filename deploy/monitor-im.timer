@@ -1,0 +1,12 @@
+[Unit]
+Description=Revisa IM a las 7:00 y 18:45 (hora de México)
+
+[Timer]
+# Si el servidor no está en hora de CDMX, deja la zona explícita en cada línea
+OnCalendar=*-*-* 07:00:00 America/Mexico_City
+OnCalendar=*-*-* 18:45:00 America/Mexico_City
+RandomizedDelaySec=60
+Persistent=false
+
+[Install]
+WantedBy=timers.target
