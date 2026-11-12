@@ -324,10 +324,20 @@ class Bienestar:
             self.page.get_by_text(re.compile(r"investigaciones\s+de\s+mercado", re.I)).first.click()
         self.page.wait_for_selector("table tr td", timeout=30000)
 
+    def _pick_table(self):
+        """La página tiene varias tablas: se elige la que tiene encabezados de solicitudes de IM."""
+        tables = self.page.locator("table").all()
+        for t in tables:
+            head = norm(" ".join((t.locator("tr").first.text_content() or "").split()))
+            if "solicitud" in head and ("dudas" in head or "recepcion" in head):
+                return t
+        log.warning("IMSS-Bienestar: no encontré la tabla por encabezados; uso la de más filas")
+        return max(tables, key=lambda t: t.locator("tr").count())
+
     def list_items(self, **_) -> list[Item]:
         self._open()
         items = []
-        for idx, tr in enumerate(self.page.locator("table tr").all()):
+        for idx, tr in enumerate(self._pick_table().locator("tr").all()):
             cells = [" ".join(c.inner_text().split()) for c in tr.locator("td").all()]
             if len(cells) < 5:
                 continue
@@ -388,16 +398,43 @@ def discover(slug: str, session) -> None:
         with sync_playwright() as pw:
             b = pw.chromium.launch(headless=True)
             page = b.new_context(user_agent=UA).new_page()
-            json_urls = []
+            json_urls, reqs = [], []
             page.on("response", lambda resp: json_urls.append(resp.url)
                     if "json" in (resp.headers.get("content-type") or "") else None)
+            page.on("request", lambda r: reqs.append(f"{r.method} {r.url}")
+                    if r.resource_type in ("xhr", "fetch") else None)
             page.goto(BIENESTAR_INDEX_URL, wait_until="networkidle")
             page.get_by_text(re.compile(r"investigaciones\s+de\s+mercado", re.I)).first.click()
             page.wait_for_timeout(5000)
             (out / "render.html").write_text(page.content(), encoding="utf-8")
             page.screenshot(path=str(out / "pantalla.png"), full_page=True)
             print("URL actual:", page.url)
-            print("Filas de tabla:", page.locator("table tr").count())
+            print("Frames:", [f.url for f in page.frames])
+            tables = page.locator("table")
+            print("Tablas:", tables.count(), "| filas totales:", page.locator("table tr").count())
+            for ti in range(min(tables.count(), 20)):
+                t = tables.nth(ti)
+                rows = t.locator("tr")
+                head = " | ".join(" ".join((c.text_content() or "").split())
+                                  for c in t.locator("th").all()[:8])
+                print(f"- tabla {ti}: filas={rows.count()} visible={t.is_visible()} encabezado=[{head}]")
+                shown = 0
+                for ri in range(rows.count()):
+                    tds = rows.nth(ri).locator("td")
+                    if tds.count() == 0:
+                        continue
+                    cells = [" ".join((c.text_content() or "").split())[:60] for c in tds.all()]
+                    ctrl = rows.nth(ri).locator("a, button").evaluate_all(
+                        "els => els.map(e => e.tagName + ' [' + (e.textContent||'').trim().slice(0,20)"
+                        " + '] href=' + (e.getAttribute('href')||'')"
+                        " + ' onclick=' + (e.getAttribute('onclick')||'').slice(0,80))")
+                    print("    fila", ri, cells, ctrl)
+                    shown += 1
+                    if shown == 2:
+                        break
+            paging = page.get_by_text(re.compile(r"mostrando|registros|entradas|siguiente", re.I)).all_inner_texts()
+            print("Texto de paginación:", [" ".join(p.split())[:80] for p in paging[:6]])
+            print("Peticiones XHR/fetch:", *reqs[:30], sep="\n  ")
             print("Respuestas JSON vistas:", *json_urls, sep="\n  ")
             b.close()
     print(f"Archivos de diagnóstico en {out}")
