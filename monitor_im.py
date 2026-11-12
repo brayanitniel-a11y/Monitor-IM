@@ -8,6 +8,7 @@ Uso:
   python monitor_im.py                 # revisión normal (la que corre el timer)
   python monitor_im.py --dry-run       # detecta y descarga, pero no manda ni marca nada
   python monitor_im.py --descubrir issste|imss|bienestar   # vuelca HTML para validar selectores
+  python monitor_im.py --probar-descarga [--enviar]         # prueba con la IM más reciente de cada fuente
   python monitor_im.py --fuente imss   # solo una fuente
 """
 import argparse
@@ -420,18 +421,42 @@ def discover(slug: str, session) -> None:
     print(f"Archivos de diagnóstico en {out}")
 
 
-def probe_downloads(session, per_source: int = 2) -> None:
-    """Descarga de verdad las primeras IM de cada fuente (sin Telegram ni estado) para validar."""
+MESES = {m: i for i, m in enumerate(
+    "enero febrero marzo abril mayo junio julio agosto septiembre octubre noviembre diciembre".split(), 1)}
+
+
+def parse_fecha_es(text: str):
+    """'12 de noviembre de 2026, 13:32' -> datetime (o None)."""
+    from datetime import datetime
+    m = re.search(r"(\d{1,2}) de ([a-z]+) de (\d{4})(?:,? (\d{1,2}):(\d{2}))?", norm(text or ""))
+    if not m or m[2] not in MESES:
+        return None
+    return datetime(int(m[3]), MESES[m[2]], int(m[1]), int(m[4] or 0), int(m[5] or 0))
+
+
+def newest_first(items: list[Item]) -> list[Item]:
+    """Si todas traen fecha de envío (IMSS-Bienestar, orden aleatorio) se ordenan por ella; si no, queda el orden del sitio."""
+    dated = [(parse_fecha_es(i.meta.get("fecha_envio", "")), i) for i in items]
+    if items and all(d for d, _ in dated):
+        return [i for _, i in sorted(dated, key=lambda t: t[0], reverse=True)]
+    return list(items)
+
+
+def probe_downloads(session, tg: "Telegram | None" = None, per_source: int = 1) -> None:
+    """Prueba real: descarga la(s) IM más reciente(s) de cada fuente y, si hay Telegram, las envía
+    marcadas como PRUEBA. No toca el estado: no afecta qué IM se consideran nuevas."""
     for slug, cls in SOURCES.items():
         src = cls(session)
         print(f"== {src.name}")
         try:
-            items = src.list_items(max_pages=1)[:per_source]
-            for it in items:
+            for it in newest_first(src.list_items(max_pages=1))[:per_source]:
                 try:
                     files = src.fetch_files(it, DOWNLOAD_DIR / "_prueba" / slug / safe_name(it.key.strip("/").replace("/", "_")))
                     print(f"  OK  {it.title[:70]} -> {[f'{f.name} ({f.stat().st_size} bytes)' for f in files]}"
                           + ("" if files else f"  SIN anexo técnico/FOCON; otros adjuntos: {it.meta.get('otros_adjuntos')}"))
+                    if tg:
+                        deliver(tg, it, files, prefix="🧪 PRUEBA — IM más reciente de")
+                        print("      enviada a Telegram")
                 except Exception as e:
                     print(f"  ERROR {it.title[:70]} -> {type(e).__name__}: {e}")
         except Exception as e:
@@ -490,8 +515,8 @@ def run_source(cls, state: State, tg: Telegram | None, session, args) -> None:
         src.close()
 
 
-def deliver(tg: Telegram | None, item: Item, files: list[Path]) -> None:
-    head = f"🆕 IM {item.source}: {item.title}"
+def deliver(tg: Telegram | None, item: Item, files: list[Path], prefix: str = "🆕 IM") -> None:
+    head = f"{prefix} {item.source}: {item.title}"
     extra = "\n".join(f"{k.replace('_', ' ')}: {v}" for k, v in item.meta.items()
                       if k != "otros_adjuntos" and v)
     if extra:
@@ -520,7 +545,10 @@ def main() -> int:
     ap.add_argument("--descubrir", choices=SOURCES)
     ap.add_argument("--sin-espera", action="store_true", help="omite la espera aleatoria inicial")
     ap.add_argument("--probar-descarga", action="store_true",
-                    help="descarga las 2 primeras IM de cada fuente a descargas/_prueba (sin Telegram ni estado)")
+                    help="descarga la IM más reciente de cada fuente a descargas/_prueba (no toca el estado)")
+    ap.add_argument("--enviar", action="store_true",
+                    help="con --probar-descarga: además envía esas IM a Telegram marcadas como PRUEBA")
+    ap.add_argument("--cantidad", type=int, default=1, help="con --probar-descarga: IM por fuente (default 1)")
     args = ap.parse_args()
 
     LOG_DIR.mkdir(exist_ok=True)
@@ -532,7 +560,11 @@ def main() -> int:
         discover(args.descubrir, session)
         return 0
     if args.probar_descarga:
-        probe_downloads(session)
+        token, chat = os.environ.get("TELEGRAM_BOT_TOKEN"), os.environ.get("TELEGRAM_CHAT_ID")
+        if args.enviar and not (token and chat):
+            print("Falta TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID: no puedo enviar.")
+            return 1
+        probe_downloads(session, Telegram(token, chat) if args.enviar else None, args.cantidad)
         return 0
 
     STATE_DIR.mkdir(exist_ok=True)

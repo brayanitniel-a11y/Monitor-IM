@@ -31,9 +31,12 @@ jobs:
         if: always()
         run: python monitor_im.py --descubrir bienestar
 
-      - name: Probar descarga real (2 primeras IM por fuente; no envía ni marca)
+      - name: Probar descarga real y enviar a Telegram la IM más reciente de cada fuente
         if: always()
-        run: python monitor_im.py --probar-descarga
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: python monitor_im.py --probar-descarga --enviar
 
       - name: Dry-run (detecta y descarga, no envía ni marca)
         if: always()

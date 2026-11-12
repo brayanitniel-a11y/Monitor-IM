@@ -31,11 +31,13 @@ Corre esto una vez en el servidor y revisa la salida (cada sitio se comporta dis
 - `issste`: debe listar IM y, de la primera subpágina, un anexo técnico y un FOCON. Si no, mándame `state/descubrir/issste/*.html`.
 - `bienestar`: debe listar las IM del día (hoy unas 30) con sus fechas y su enlace .zip. Dice si bastó el HTML simple o si tuvo que usar navegador; si no encuentra nada, mándame `state/descubrir/bienestar/*.html`.
 
-Prueba de descarga real (baja las 2 primeras IM de cada fuente a `descargas/_prueba/`, sin Telegram ni estado):
+Prueba de descarga real y de Telegram: baja la IM **más reciente** de cada fuente y la manda al grupo marcada como "🧪 PRUEBA". No toca el estado, así que no cambia qué IM se consideran nuevas:
 
 ```bash
-.venv/bin/python monitor_im.py --probar-descarga
+.venv/bin/python monitor_im.py --probar-descarga --enviar
 ```
+
+Sin `--enviar` solo descarga a `descargas/_prueba/`. En producción (sin banderas) solo se mandan las IM **nuevas**.
 
 Luego una prueba sin enviar ni marcar nada:
 

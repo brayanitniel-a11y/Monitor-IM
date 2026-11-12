@@ -93,6 +93,18 @@ def test_bienestar():
     assert "FOSA SÉPTICA" in items[2].title and items[2].meta["limite_dudas"].startswith("13 de noviembre")
 
 
+def test_fechas_y_mas_recientes():
+    from datetime import datetime
+    assert m.parse_fecha_es("12 de noviembre de 2026, 13:32") == datetime(2026, 11, 12, 13, 32)
+    assert m.parse_fecha_es("9 de Septiembre de 2026") == datetime(2026, 9, 9)
+    assert m.parse_fecha_es("sin fecha") is None
+    items = m.parse_bienestar(BIENESTAR_HTML)  # orden del sitio: 223, 213, 113, 097
+    assert [i.key for i in m.newest_first(items)] == [
+        "im 223", "im csg 113 2026", "chraei im26 213", "im csg 097 2026"], [i.key for i in m.newest_first(items)]
+    sin_fecha = [m.Item("IMSS", "a", "A"), m.Item("IMSS", "b", "B")]
+    assert [i.key for i in m.newest_first(sin_fecha)] == ["a", "b"]  # conserva el orden del sitio
+
+
 def test_only_new_and_baseline():
     with tempfile.TemporaryDirectory() as d:
         st = m.State(Path(d) / "t.db")
