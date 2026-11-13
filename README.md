@@ -69,6 +69,12 @@ O cron: `deploy/crontab.example`.
 - Espera aleatoria al arrancar, pausas de 1.5–3.5 s entre peticiones y una sola petición a la vez.
 - 18:45 queda fuera de la ventana de las 18:00 y 21:00 del monitor de ComprasMX.
 
+## Avisos
+
+- **IM nuevas:** llegan los archivos con el nombre de la IM (y, en IMSS-Bienestar, las fechas de envío, recepción y dudas).
+- **Sin IM nuevas:** `SIN NOVEDAD EN IM ISSSTE, IMSS, IMSS-BIENESTAR` (solo las fuentes que corresponden) y `Revisión: dd/mm/aaaa hh:mm` en hora de México (`TZ_NAME` en `.env` para cambiarla). Una fuente que falló no se reporta como "sin novedad": sale como `⚠️ No se pudo revisar`.
+- **Archivo que pesa más de lo que permite Telegram (50 MB):** no se descarga al servidor; llega el aviso con el **enlace de descarga**.
+
 ## Limpieza de archivos
 
 Los archivos de una IM se conservan en `descargas/` solo hasta la **siguiente revisión**: al arrancar, el monitor borra todo lo descargado antes (ya fue reportado). Si una descarga falla, se borra y se reintenta desde cero.
@@ -79,7 +85,6 @@ Los archivos de una IM se conservan en `descargas/` solo hasta la **siguiente re
 - Si una fuente falla 3 veces seguidas, avisa una sola vez por Telegram.
 - Si no se puede descargar una IM, avisa por Telegram (1.ª vez y a la 6.ª) con el error, y la reintenta en cada revisión.
 - Si un listado sale vacío cuando ya tenía registros, se trata como falla (no como "no hay nada").
-- Archivos de más de 49 MB no caben en Telegram: llega el aviso y el archivo queda en `descargas/` hasta la siguiente revisión.
 - Si en el ISSSTE no aparece anexo técnico ni FOCON, avisa con el enlace de la subpágina.
 
 ## Pruebas

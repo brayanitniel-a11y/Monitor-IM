@@ -23,8 +23,9 @@ import sys
 import time
 import unicodedata
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
-from urllib.parse import unquote, urljoin, urlparse
+from urllib.parse import quote, unquote, urljoin, urlparse
 
 import requests
 from bs4 import BeautifulSoup
@@ -44,7 +45,6 @@ IMSS_FILES_PATH = "/sites/all/statics/compras/im/"
 # Archivos que interesan de cada IM del ISSSTE: anexo técnico y FOCON / FO CON.
 ISSSTE_WANTED = re.compile(r"anexo\s*tecnico|\bfo\s*con\b|focon")
 TELEGRAM_MAX_BYTES = 49 * 1024 * 1024
-MAX_DOWNLOAD_BYTES = 300 * 1024 * 1024
 
 log = logging.getLogger("monitor_im")
 
@@ -88,9 +88,16 @@ def polite_pause() -> None:
     time.sleep(random.uniform(1.5, 3.5))
 
 
+@dataclass
+class Remote:
+    """Archivo que excede el límite de Telegram: no se baja, solo se manda el enlace de descarga."""
+    name: str
+    url: str
+    size: int | None = None
+
+
 def _download(session: requests.Session, url: str, dest_dir: Path, filename: str | None,
-              verify: bool, referer: str | None) -> Path:
-    dest_dir.mkdir(parents=True, exist_ok=True)
+              verify: bool, referer: str | None) -> "Path | Remote":
     headers = {"Referer": referer} if referer else None
     with session.get(url, stream=True, timeout=(15, 90), verify=verify, headers=headers) as r:
         r.raise_for_status()
@@ -98,22 +105,30 @@ def _download(session: requests.Session, url: str, dest_dir: Path, filename: str
             cd = r.headers.get("content-disposition", "")
             m = re.search(r'filename\*?=(?:UTF-8\'\')?"?([^";]+)', cd)
             filename = m.group(1) if m else Path(urlparse(url).path).name
-        target = dest_dir / safe_name(filename)
+        filename = safe_name(filename)
+        declared = int(r.headers.get("content-length") or 0)
+        if declared > TELEGRAM_MAX_BYTES:
+            return Remote(filename, url, declared)
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        target = dest_dir / filename
         part = target.with_suffix(target.suffix + ".part")
-        size = 0
+        size, too_big = 0, False
         with open(part, "wb") as f:
             for chunk in r.iter_content(1 << 16):
                 size += len(chunk)
-                if size > MAX_DOWNLOAD_BYTES:
-                    part.unlink(missing_ok=True)
-                    raise RuntimeError(f"Archivo demasiado grande: {url}")
+                if size > TELEGRAM_MAX_BYTES:
+                    too_big = True
+                    break
                 f.write(chunk)
+        if too_big:  # el servidor no declaró el tamaño y resultó grande
+            part.unlink(missing_ok=True)
+            return Remote(filename, url, None)
         part.replace(target)
     return target
 
 
 def download(session: requests.Session, url: str, dest_dir: Path, filename: str | None = None,
-             referer: str | None = None) -> Path:
+             referer: str | None = None) -> "Path | Remote":
     try:
         return _download(session, url, dest_dir, filename, session.verify, referer)
     except requests.exceptions.SSLError:
@@ -499,7 +514,7 @@ def probe_downloads(session, tg: "Telegram | None" = None, per_source: int = 1) 
             for it in newest_first(src.list_items(max_pages=1))[:per_source]:
                 try:
                     files = src.fetch_files(it, DOWNLOAD_DIR / "_prueba" / slug / safe_name(it.key.strip("/").replace("/", "_")))
-                    print(f"  OK  {it.title[:70]} -> {[f'{f.name} ({f.stat().st_size} bytes)' for f in files]}"
+                    print(f"  OK  {it.title[:70]} -> {[f'{f.name} ({f.stat().st_size} bytes)' if isinstance(f, Path) else f'{f.name} -> SOLO ENLACE ({f.size} bytes)' for f in files]}"
                           + ("" if files else f"  SIN anexo técnico/FOCON; otros adjuntos: {it.meta.get('otros_adjuntos')}"))
                     if tg:
                         deliver(tg, it, files, prefix="🧪 PRUEBA — IM más reciente de")
@@ -517,7 +532,8 @@ def probe_downloads(session, tg: "Telegram | None" = None, per_source: int = 1) 
 
 
 # ------------------------------------------------------------------ principal
-def run_source(cls, state: State, tg: Telegram | None, session, args) -> None:
+def run_source(cls, state: State, tg: Telegram | None, session, args) -> str:
+    """Devuelve: baseline | nuevas | pendiente | sin_novedad | dry | error."""
     src = cls(session)
     baseline_pages = int(os.environ.get("ISSSTE_BASELINE_PAGES", "15"))
     routine_pages = int(os.environ.get("ISSSTE_PAGES", "2"))
@@ -538,10 +554,11 @@ def run_source(cls, state: State, tg: Telegram | None, session, args) -> None:
                     tg.message(f"✅ Monitor IM listo: {src.name} registrada con {len(items)} IM existentes. "
                                f"Desde ahora solo avisaré las nuevas.")
             state.ok(src.name)
-            return
+            return "baseline"
 
         new = [i for i in items if i.key not in known]
         log.info("%s: %d en listado, %d nuevas", src.name, len(items), len(new))
+        delivered = failed = 0
         for it in new:
             dest = DOWNLOAD_DIR / src.slug / safe_name(it.key.strip("/").replace("/", "_"))
             try:
@@ -549,6 +566,7 @@ def run_source(cls, state: State, tg: Telegram | None, session, args) -> None:
             except Exception as e:
                 log.error("%s: falló la descarga de %s: %s (se reintenta en la próxima revisión)",
                           src.name, it.title, e)
+                failed += 1
                 n = state.dl_fail(src.name, it.key)
                 if tg and not args.dry_run and n in (1, 6):
                     tg.message(f"⚠️ IM {src.name}: no pude descargar «{it.title[:120]}» (intento {n}).\n"
@@ -560,13 +578,18 @@ def run_source(cls, state: State, tg: Telegram | None, session, args) -> None:
             deliver(tg, it, files)
             state.mark(it, "enviada" if files else "sin_archivos")
             state.dl_clear(src.name, it.key)
+            delivered += 1
         state.ok(src.name)
+        if args.dry_run:
+            return "dry"
+        return "nuevas" if delivered else ("pendiente" if failed else "sin_novedad")
     except Exception as e:
         log.exception("%s: error en la revisión", src.name)
         fails, notified = state.fail(src.name)
         if tg and fails >= 3 and not notified and not args.dry_run:
             tg.message(f"⚠️ Monitor IM: {src.name} falló {fails} revisiones seguidas. Último error: {e}")
             state.set_notified(src.name)
+        return "error"
     finally:
         src.close()
 
@@ -586,11 +609,36 @@ def deliver(tg: Telegram | None, item: Item, files: list[Path], prefix: str = "�
                       if item.meta.get("otros_adjuntos") else ""))
         return
     for f in files:
-        if f.stat().st_size > TELEGRAM_MAX_BYTES:
-            tg.message(f"{head}\n⚠️ {f.name} pesa más de 49 MB y Telegram no lo permite. "
-                       f"Está en el servidor: {f} (se borra en la próxima revisión)")
+        if isinstance(f, Remote):
+            mb = f" ({f.size / 1048576:.0f} MB)" if f.size else ""
+            tg.message(f"{head}\n📎 {f.name}{mb} pesa más de lo que permite Telegram (50 MB).\n"
+                       f"Descárgalo aquí:\n{quote(f.url, safe='%:/?&=#+@,;~')}")
         else:
             tg.document(f, head)
+
+
+def now_local() -> datetime:
+    try:
+        from zoneinfo import ZoneInfo
+        return datetime.now(ZoneInfo(os.environ.get("TZ_NAME", "America/Mexico_City")))
+    except Exception:
+        return datetime.now()
+
+
+def no_news_message(statuses: dict[str, str], now: datetime) -> str | None:
+    """'SIN NOVEDAD EN IM ...' para las fuentes sin IM nuevas, con la fecha de la revisión.
+    Una fuente que falló no se reporta como 'sin novedad': se avisa aparte."""
+    sin = [n.upper() for n, st in statuses.items() if st == "sin_novedad"]
+    err = [n.upper() for n, st in statuses.items() if st == "error"]
+    if not sin and not err:
+        return None
+    lines = []
+    if sin:
+        lines.append(f"SIN NOVEDAD EN IM {', '.join(sin)}")
+    if err:
+        lines.append(f"⚠️ No se pudo revisar: {', '.join(err)}")
+    lines.append(f"Revisión: {now:%d/%m/%Y %H:%M}")
+    return "\n".join(lines)
 
 
 def main() -> int:
@@ -642,8 +690,15 @@ def main() -> int:
     token, chat = os.environ.get("TELEGRAM_BOT_TOKEN"), os.environ.get("TELEGRAM_CHAT_ID")
     tg = Telegram(token, chat) if token and chat else None
     state = State(STATE_DIR / "im.db")
+    statuses = {}
     for slug in ([args.fuente] if args.fuente else SOURCES):
-        run_source(SOURCES[slug], state, tg, session, args)
+        cls = SOURCES[slug]
+        statuses[cls.name] = run_source(cls, state, tg, session, args)
+    msg = no_news_message(statuses, now_local())
+    if msg:
+        log.info(msg.replace("\n", " | "))
+        if tg and not args.dry_run:
+            tg.message(msg)
     return 0
 
 

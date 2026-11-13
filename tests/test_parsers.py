@@ -172,6 +172,92 @@ def test_aviso_si_falla_descarga():
         assert "im-2-26.zip" not in st.known("IMSS")  # no se marca: se reintenta
 
 
+def test_mensaje_sin_novedad():
+    from datetime import datetime
+    now = datetime(2026, 11, 12, 18, 45)
+    msg = m.no_news_message({"ISSSTE": "sin_novedad", "IMSS": "nuevas", "IMSS-Bienestar": "sin_novedad"}, now)
+    assert msg == "SIN NOVEDAD EN IM ISSSTE, IMSS-BIENESTAR\nRevisión: 12/11/2026 18:45", msg
+    msg = m.no_news_message({"ISSSTE": "error", "IMSS": "sin_novedad", "IMSS-Bienestar": "pendiente"}, now)
+    assert msg == "SIN NOVEDAD EN IM IMSS\n⚠️ No se pudo revisar: ISSSTE\nRevisión: 12/11/2026 18:45", msg
+    assert m.no_news_message({"ISSSTE": "nuevas", "IMSS": "baseline", "IMSS-Bienestar": "pendiente"}, now) is None
+    assert "sin_novedad" not in (m.no_news_message({"IMSS": "error"}, now) or "")  # error != sin novedad
+
+
+def test_estados_de_revision():
+    class FakeTG:
+        def __init__(self): self.msgs = []
+        def message(self, t): self.msgs.append(t)
+        def document(self, p, c): self.msgs.append("doc")
+
+    class Args: dry_run = False
+
+    with tempfile.TemporaryDirectory() as d:
+        m.DOWNLOAD_DIR = Path(d) / "dl"
+        st, tg = m.State(Path(d) / "t.db"), FakeTG()
+        page = [IMSS_HTML]
+
+        def fake_download(session, url, dest, filename=None, referer=None):
+            dest.mkdir(parents=True, exist_ok=True)
+            p = dest / Path(url).name
+            p.write_bytes(b"x")
+            return p
+
+        with mock.patch.object(m.Imss, "_get", lambda self, url: page[0]), \
+                mock.patch.object(m, "download", fake_download), \
+                mock.patch.object(m, "polite_pause", lambda: None):
+            assert m.run_source(m.Imss, st, tg, None, Args) == "baseline"
+            assert m.run_source(m.Imss, st, tg, None, Args) == "sin_novedad"
+            page[0] = IMSS_HTML.replace("</ul>", '<li><a href="/sites/all/statics/compras/im/IM-300-26.zip">IM 300-26 N</a></li></ul>')
+            assert m.run_source(m.Imss, st, tg, None, Args) == "nuevas"
+            assert m.run_source(m.Imss, st, tg, None, Args) == "sin_novedad"  # ya reportada: no se repite
+            page[0] = ""  # listado vacío con registros previos = falla, no "sin novedad"
+            assert m.run_source(m.Imss, st, tg, None, Args) == "error"
+
+
+class _Resp:
+    def __init__(self, headers, chunks):
+        self.headers, self._chunks = headers, chunks
+    def __enter__(self): return self
+    def __exit__(self, *a): return False
+    def raise_for_status(self): pass
+    def iter_content(self, n): return iter(self._chunks)
+
+
+class _Sess:
+    verify = True
+    def __init__(self, resp): self.resp = resp
+    def get(self, url, **kw): return self.resp
+
+
+def test_archivo_grande_solo_enlace():
+    url = "https://cdn.example/im/IM CSG 0104 2026.zip"
+    with tempfile.TemporaryDirectory() as d, mock.patch.object(m, "TELEGRAM_MAX_BYTES", 100):
+        dest = Path(d) / "x"
+        # tamaño declarado mayor al límite: no se baja nada
+        r = m._download(_Sess(_Resp({"content-length": "500"}, [b"x"] * 5)), url, dest, None, True, None)
+        assert isinstance(r, m.Remote) and r.size == 500 and r.url == url and not dest.exists()
+        # sin tamaño declarado pero grande: se corta, se borra el parcial y se devuelve el enlace
+        r = m._download(_Sess(_Resp({}, [b"x" * 60, b"x" * 60])), url, dest, None, True, None)
+        assert isinstance(r, m.Remote) and r.size is None and list(dest.glob("*")) == []
+        # chico: se descarga normal
+        r = m._download(_Sess(_Resp({"content-length": "10"}, [b"x" * 10])), url, dest, None, True, None)
+        assert isinstance(r, Path) and r.read_bytes() == b"x" * 10
+
+
+def test_deliver_enlace_si_excede():
+    class FakeTG:
+        def __init__(self): self.msgs, self.docs = [], []
+        def message(self, t): self.msgs.append(t)
+        def document(self, p, c): self.docs.append(p.name)
+
+    tg = FakeTG()
+    it = m.Item("IMSS-Bienestar", "k", "IM-9: Algo")
+    big = m.Remote("IM CSG 0104.zip", "https://cdn.example/im/IM CSG 0104.zip", 80 * 1024 * 1024)
+    m.deliver(tg, it, [big])
+    assert tg.docs == [] and len(tg.msgs) == 1
+    assert "80 MB" in tg.msgs[0] and "https://cdn.example/im/IM%20CSG%200104.zip" in tg.msgs[0], tg.msgs[0]
+
+
 def test_only_new_and_baseline():
     with tempfile.TemporaryDirectory() as d:
         st = m.State(Path(d) / "t.db")
