@@ -17,6 +17,7 @@ import logging
 import os
 import random
 import re
+import shutil
 import sqlite3
 import sys
 import time
@@ -87,9 +88,11 @@ def polite_pause() -> None:
     time.sleep(random.uniform(1.5, 3.5))
 
 
-def download(session: requests.Session, url: str, dest_dir: Path, filename: str | None = None) -> Path:
+def _download(session: requests.Session, url: str, dest_dir: Path, filename: str | None,
+              verify: bool, referer: str | None) -> Path:
     dest_dir.mkdir(parents=True, exist_ok=True)
-    with session.get(url, stream=True, timeout=(15, 90)) as r:
+    headers = {"Referer": referer} if referer else None
+    with session.get(url, stream=True, timeout=(15, 90), verify=verify, headers=headers) as r:
         r.raise_for_status()
         if not filename:
             cd = r.headers.get("content-disposition", "")
@@ -107,6 +110,37 @@ def download(session: requests.Session, url: str, dest_dir: Path, filename: str 
                 f.write(chunk)
         part.replace(target)
     return target
+
+
+def download(session: requests.Session, url: str, dest_dir: Path, filename: str | None = None,
+             referer: str | None = None) -> Path:
+    try:
+        return _download(session, url, dest_dir, filename, session.verify, referer)
+    except requests.exceptions.SSLError:
+        # Varios sitios .gob.mx sirven la cadena de certificados incompleta (los navegadores la
+        # completan solos, requests no). Solo para archivos públicos de issste.gob.mx.
+        host = urlparse(url).hostname or ""
+        if host.endswith("issste.gob.mx") and os.environ.get("ISSSTE_TLS_FALLBACK", "1") != "0":
+            log.warning("Cadena TLS incompleta en %s; reintento sin verificar (archivo público)", host)
+            import urllib3
+            urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+            return _download(session, url, dest_dir, filename, False, referer)
+        raise
+
+
+def purge_downloads() -> None:
+    """Borra lo descargado en revisiones anteriores: ya fue reportado (o se reintentará desde cero)."""
+    if not DOWNLOAD_DIR.exists():
+        return
+    n = 0
+    for child in DOWNLOAD_DIR.iterdir():
+        if child.is_dir():
+            shutil.rmtree(child, ignore_errors=True)
+        else:
+            child.unlink(missing_ok=True)
+        n += 1
+    if n:
+        log.info("Limpieza: se borraron %d carpeta(s)/archivo(s) de revisiones anteriores", n)
 
 
 # ------------------------------------------------------------------- modelo
@@ -148,6 +182,8 @@ class State:
             CREATE TABLE IF NOT EXISTS seen(
                 source TEXT, key TEXT, title TEXT, first_seen TEXT, status TEXT,
                 PRIMARY KEY(source, key));
+            CREATE TABLE IF NOT EXISTS dlfail(
+                source TEXT, key TEXT, n INTEGER DEFAULT 0, PRIMARY KEY(source, key));
             CREATE TABLE IF NOT EXISTS health(
                 source TEXT PRIMARY KEY, fails INTEGER DEFAULT 0, notified INTEGER DEFAULT 0);
         """)
@@ -171,6 +207,16 @@ class State:
 
     def set_notified(self, source: str) -> None:
         self.db.execute("UPDATE health SET notified=1 WHERE source=?", (source,))
+        self.db.commit()
+
+    def dl_fail(self, source: str, key: str) -> int:
+        self.db.execute("INSERT OR IGNORE INTO dlfail(source, key) VALUES(?,?)", (source, key))
+        self.db.execute("UPDATE dlfail SET n=n+1 WHERE source=? AND key=?", (source, key))
+        self.db.commit()
+        return self.db.execute("SELECT n FROM dlfail WHERE source=? AND key=?", (source, key)).fetchone()[0]
+
+    def dl_clear(self, source: str, key: str) -> None:
+        self.db.execute("DELETE FROM dlfail WHERE source=? AND key=?", (source, key))
         self.db.commit()
 
     def ok(self, source: str) -> None:
@@ -254,7 +300,7 @@ class Issste:
         files = []
         for url, label in wanted:
             polite_pause()
-            files.append(download(self.s, url, dest))
+            files.append(download(self.s, url, dest, referer=item.url))
         return files
 
     def close(self):
@@ -445,6 +491,7 @@ def newest_first(items: list[Item]) -> list[Item]:
 def probe_downloads(session, tg: "Telegram | None" = None, per_source: int = 1) -> None:
     """Prueba real: descarga la(s) IM más reciente(s) de cada fuente y, si hay Telegram, las envía
     marcadas como PRUEBA. No toca el estado: no afecta qué IM se consideran nuevas."""
+    purge_downloads()
     for slug, cls in SOURCES.items():
         src = cls(session)
         print(f"== {src.name}")
@@ -459,8 +506,12 @@ def probe_downloads(session, tg: "Telegram | None" = None, per_source: int = 1) 
                         print("      enviada a Telegram")
                 except Exception as e:
                     print(f"  ERROR {it.title[:70]} -> {type(e).__name__}: {e}")
+                    if tg:
+                        tg.message(f"🧪 PRUEBA — ⚠️ {src.name}: falló «{it.title[:100]}»\n{type(e).__name__}: {str(e)[:300]}")
         except Exception as e:
             print(f"  ERROR al listar: {type(e).__name__}: {e}")
+            if tg:
+                tg.message(f"🧪 PRUEBA — ⚠️ {src.name}: falló al listar\n{type(e).__name__}: {str(e)[:300]}")
         finally:
             src.close()
 
@@ -498,12 +549,17 @@ def run_source(cls, state: State, tg: Telegram | None, session, args) -> None:
             except Exception as e:
                 log.error("%s: falló la descarga de %s: %s (se reintenta en la próxima revisión)",
                           src.name, it.title, e)
+                n = state.dl_fail(src.name, it.key)
+                if tg and not args.dry_run and n in (1, 6):
+                    tg.message(f"⚠️ IM {src.name}: no pude descargar «{it.title[:120]}» (intento {n}).\n"
+                               f"{type(e).__name__}: {str(e)[:250]}\nLo reintento en la próxima revisión.\n{it.url}")
                 continue
             if args.dry_run:
                 log.info("[dry-run] %s | %s | %s", it.key, it.title, [f.name for f in files])
                 continue
             deliver(tg, it, files)
             state.mark(it, "enviada" if files else "sin_archivos")
+            state.dl_clear(src.name, it.key)
         state.ok(src.name)
     except Exception as e:
         log.exception("%s: error en la revisión", src.name)
@@ -532,7 +588,7 @@ def deliver(tg: Telegram | None, item: Item, files: list[Path], prefix: str = "�
     for f in files:
         if f.stat().st_size > TELEGRAM_MAX_BYTES:
             tg.message(f"{head}\n⚠️ {f.name} pesa más de 49 MB y Telegram no lo permite. "
-                       f"Está en el servidor: {f}")
+                       f"Está en el servidor: {f} (se borra en la próxima revisión)")
         else:
             tg.document(f, head)
 
@@ -579,6 +635,7 @@ def main() -> int:
         os.nice(10)  # prioridad baja: no compite con los otros monitores
     except OSError:
         pass
+    purge_downloads()
     if not args.sin_espera and not args.dry_run:
         time.sleep(random.uniform(0, float(os.environ.get("JITTER_SECONDS", "90"))))
 

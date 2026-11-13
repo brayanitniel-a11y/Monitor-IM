@@ -105,6 +105,73 @@ def test_fechas_y_mas_recientes():
     assert [i.key for i in m.newest_first(sin_fecha)] == ["a", "b"]  # conserva el orden del sitio
 
 
+def test_limpieza_de_revisiones_anteriores():
+    import requests
+    with tempfile.TemporaryDirectory() as d:
+        m.DOWNLOAD_DIR = Path(d) / "dl"
+        (m.DOWNLOAD_DIR / "imss" / "im-1").mkdir(parents=True)
+        (m.DOWNLOAD_DIR / "imss" / "im-1" / "a.zip").write_bytes(b"x")
+        (m.DOWNLOAD_DIR / "suelto.txt").write_bytes(b"x")
+        m.purge_downloads()
+        assert list(m.DOWNLOAD_DIR.iterdir()) == []
+        m.purge_downloads()  # sin carpeta o vacía no truena
+        m.DOWNLOAD_DIR = Path(d) / "no-existe"
+        m.purge_downloads()
+
+
+def test_respaldo_tls_solo_issste():
+    import requests
+    calls = []
+
+    def fake(session, url, dest, filename, verify, referer):
+        calls.append((url, verify))
+        if verify:
+            raise requests.exceptions.SSLError("cadena incompleta")
+        return Path("ok")
+
+    sess = type("S", (), {"verify": True})()
+    with mock.patch.object(m, "_download", fake):
+        assert m.download(sess, "https://www.issste.gob.mx/images/x.pdf", Path("."), referer="r") == Path("ok")
+        assert calls == [("https://www.issste.gob.mx/images/x.pdf", True), ("https://www.issste.gob.mx/images/x.pdf", False)]
+        calls.clear()
+        try:
+            m.download(sess, "https://otro.gob.mx/x.pdf", Path("."))
+            assert False, "debía fallar"
+        except requests.exceptions.SSLError:
+            pass
+        assert calls == [("https://otro.gob.mx/x.pdf", True)]  # sin respaldo fuera de issste.gob.mx
+
+
+def test_aviso_si_falla_descarga():
+    class FakeTG:
+        def __init__(self): self.msgs = []
+        def message(self, t): self.msgs.append(t)
+        def document(self, p, c): self.msgs.append("doc")
+
+    class Args: dry_run = False
+
+    with tempfile.TemporaryDirectory() as d:
+        m.DOWNLOAD_DIR = Path(d) / "dl"
+        st, tg = m.State(Path(d) / "t.db"), FakeTG()
+        base = '<a href="/sites/all/statics/compras/im/IM-1-26.zip">IM 1</a>'
+        nuevo = base + '<a href="/sites/all/statics/compras/im/IM-2-26.zip">IM 2</a>'
+        page = [base]
+
+        def boom(session, url, dest, filename=None, referer=None):
+            raise RuntimeError("403 Forbidden")
+
+        with mock.patch.object(m.Imss, "_get", lambda self, url: page[0]), \
+                mock.patch.object(m, "polite_pause", lambda: None):
+            m.run_source(m.Imss, st, tg, None, Args)      # línea base
+            page[0] = nuevo
+            with mock.patch.object(m, "download", boom):
+                m.run_source(m.Imss, st, tg, None, Args)  # falla -> avisa
+                m.run_source(m.Imss, st, tg, None, Args)  # 2.º intento: no repite el aviso
+        avisos = [t for t in tg.msgs if "no pude descargar" in t]
+        assert len(avisos) == 1 and "403 Forbidden" in avisos[0], tg.msgs
+        assert "im-2-26.zip" not in st.known("IMSS")  # no se marca: se reintenta
+
+
 def test_only_new_and_baseline():
     with tempfile.TemporaryDirectory() as d:
         st = m.State(Path(d) / "t.db")

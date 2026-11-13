@@ -69,12 +69,17 @@ O cron: `deploy/crontab.example`.
 - Espera aleatoria al arrancar, pausas de 1.5–3.5 s entre peticiones y una sola petición a la vez.
 - 18:45 queda fuera de la ventana de las 18:00 y 21:00 del monitor de ComprasMX.
 
+## Limpieza de archivos
+
+Los archivos de una IM se conservan en `descargas/` solo hasta la **siguiente revisión**: al arrancar, el monitor borra todo lo descargado antes (ya fue reportado). Si una descarga falla, se borra y se reintenta desde cero.
+
 ## Comportamiento ante fallos
 
 - Una IM solo se marca como vista **después** de bajarla y enviarla; si algo falla, se reintenta en la siguiente revisión.
 - Si una fuente falla 3 veces seguidas, avisa una sola vez por Telegram.
+- Si no se puede descargar una IM, avisa por Telegram (1.ª vez y a la 6.ª) con el error, y la reintenta en cada revisión.
 - Si un listado sale vacío cuando ya tenía registros, se trata como falla (no como "no hay nada").
-- Archivos de más de 49 MB no caben en Telegram: llega el aviso y el archivo queda en `descargas/`.
+- Archivos de más de 49 MB no caben en Telegram: llega el aviso y el archivo queda en `descargas/` hasta la siguiente revisión.
 - Si en el ISSSTE no aparece anexo técnico ni FOCON, avisa con el enlace de la subpágina.
 
 ## Pruebas
