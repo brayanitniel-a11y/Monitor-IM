@@ -1,4 +1,4 @@
-# Alternativa a systemd. Instalar con: crontab -e
+# Alternativa a systemd (el instalador usa systemd; esto es solo si prefieres cron).
 # flock evita que dos corridas se encimen; nice -n 15 e ionice dejan pasar a los demás procesos.
 CRON_TZ=America/Mexico_City
 0 7 * * *   cd /opt/monitor-im && nice -n 15 ionice -c3 flock -n /tmp/monitor-im.cron.lock .venv/bin/python monitor_im.py >> logs/cron.log 2>&1

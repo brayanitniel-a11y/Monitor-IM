@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Monitor de Investigaciones de Mercado (IM): ISSSTE, IMSS e IMSS-Bienestar.
+"""Monitor de Investigaciones de Mercado (IM): ISSSTE e IMSS.
 
 Detecta IM nuevas, descarga solo sus archivos y los manda a Telegram.
 Una IM ya detectada nunca se vuelve a enviar (estado en SQLite).
@@ -7,7 +7,7 @@ Una IM ya detectada nunca se vuelve a enviar (estado en SQLite).
 Uso:
   python monitor_im.py                 # revisión normal (la que corre el timer)
   python monitor_im.py --dry-run       # detecta y descarga, pero no manda ni marca nada
-  python monitor_im.py --descubrir issste|imss|bienestar   # vuelca HTML para validar selectores
+  python monitor_im.py --descubrir issste|imss   # vuelca HTML para validar selectores
   python monitor_im.py --probar-descarga [--enviar]         # prueba con la IM más reciente de cada fuente
   python monitor_im.py --fuente imss   # solo una fuente
 """
@@ -40,7 +40,6 @@ LOG_DIR = BASE / "logs"
 UA = "Mozilla/5.0 (X11; Linux x86_64) monitor-im/1.0"
 ISSSTE_LIST_URL = "https://www.gob.mx/issste/documentos/consulta-de-investigacion-de-mercado"
 IMSS_LIST_URL = "https://www.imss.gob.mx/proveedores/investigaciones-mercado"
-BIENESTAR_INDEX_URL = "https://www.imssbienestar.gob.mx/index.html"
 IMSS_FILES_PATH = "/sites/all/statics/compras/im/"
 # Archivos que interesan de cada IM del ISSSTE: anexo técnico y FOCON / FO CON.
 ISSSTE_WANTED = re.compile(r"anexo\s*tecnico|\bfo\s*con\b|focon")
@@ -362,145 +361,26 @@ def parse_issste_attachments(html: str, base_url: str) -> tuple[list[tuple[str, 
     return wanted, others
 
 
-BIENESTAR_ROW = re.compile(
-    r"^\s*(?:\d+\s*:\s*|\d+\s+)?(?P<code>[^:]+?)\s*:\s*(?P<title>.+?)\s+FECHA DE ENV[ÍI]O DE SOLICITUD\s*:\s*(?P<envio>.+?)"
-    r"\s+FECHA L[ÍI]MITE DE RECEPCI[ÓO]N\s*:\s*(?P<limite>.+?)"
-    r"\s+FECHA L[ÍI]MITE DE RECEPCI[ÓO]N DE DUDAS\s*:\s*(?P<dudas>.+?)"
-    r"(?:\s+FECHA L[ÍI]MITE DE RECEPCI[ÓO]N POR AMPLIACI[ÓO]N DE PLAZO\s*:\s*(?P<ampl>.+?))?"
-    r"(?:\s+DESCARGAR)?\s*$",
-    re.I | re.S)
-
-
-def parse_bienestar(html: str, base_url: str = BIENESTAR_INDEX_URL) -> list[Item]:
-    """La página tiene ~34 tablas ocultas; las IM son las filas con fechas y un enlace DESCARGAR."""
-    soup = BeautifulSoup(html, "lxml")
-    items, seen = [], set()
-    for tr in soup.find_all("tr"):
-        if tr.find("tr"):
-            continue
-        a = tr.find("a", href=True)
-        if not a or "descargar" not in norm(a.get_text()):
-            continue
-        text = " ".join(tr.get_text(" ").split())
-        if "fecha" not in text.lower():
-            continue
-        url = urljoin(base_url, a["href"].strip().replace("\\", "/"))
-        m = BIENESTAR_ROW.match(text)
-        if m:
-            code, title = m["code"].strip(), m["title"].strip()
-            meta = {"fecha_envio": m["envio"].strip(), "limite_recepcion": m["limite"].strip(),
-                    "limite_dudas": m["dudas"].strip()}
-            if m["ampl"]:
-                meta["ampliacion_plazo"] = m["ampl"].strip()
-        else:
-            code, title, meta = Path(urlparse(url).path).stem, text[:200], {}
-        key = norm(code)
-        if not key or key in seen:
-            continue
-        seen.add(key)
-        items.append(Item("IMSS-Bienestar", key, f"{code}: {title}", url, meta))
-    return items
-
-
-class Bienestar:
-    """Cada IM trae un enlace DESCARGAR directo al zip. Primero se intenta con HTML simple;
-    solo si el listado no viene en el HTML se usa un navegador (Playwright) para renderizarlo."""
-    name = "IMSS-Bienestar"
-    slug = "bienestar"
-
-    def __init__(self, session, **_):
-        self.s = session
-
-    def list_items(self, **_) -> list[Item]:
-        url = os.environ.get("BIENESTAR_LIST_URL") or BIENESTAR_INDEX_URL
-        r = self.s.get(url, timeout=(15, 60))
-        r.raise_for_status()
-        items = parse_bienestar(r.text, url)
-        if items:
-            return items
-        log.info("IMSS-Bienestar: el HTML simple no trae el listado; uso navegador")
-        return parse_bienestar(self._render(url), url)
-
-    def _render(self, url: str) -> str:
-        from playwright.sync_api import sync_playwright
-        with sync_playwright() as pw:
-            browser = pw.chromium.launch(headless=True)
-            try:
-                page = browser.new_context(user_agent=UA).new_page()
-                page.set_default_timeout(30000)
-                page.goto(url, wait_until="domcontentloaded")
-                try:
-                    page.get_by_text(re.compile(r"investigaciones\s+de\s+mercado", re.I)).first.click(timeout=5000)
-                except Exception:
-                    pass
-                page.wait_for_selector("text=DESCARGAR", state="attached", timeout=30000)
-                return page.content()
-            finally:
-                browser.close()
-
-    def fetch_files(self, item: Item, dest: Path) -> list[Path]:
-        polite_pause()
-        return [download(self.s, item.url, dest)]
-
-    def close(self):
-        pass
-
-
-SOURCES = {c.slug: c for c in (Issste, Imss, Bienestar)}
+SOURCES = {c.slug: c for c in (Issste, Imss)}
 
 
 # --------------------------------------------------------------- descubrir
 def discover(slug: str, session) -> None:
     out = STATE_DIR / "descubrir" / slug
     out.mkdir(parents=True, exist_ok=True)
-    if slug in ("issste", "imss"):
-        url = ISSSTE_LIST_URL if slug == "issste" else IMSS_LIST_URL
-        r = session.get(url, timeout=(15, 60))
-        (out / "listado.html").write_text(r.text, encoding="utf-8")
-        items = parse_issste_list(r.text, url) if slug == "issste" else parse_imss(r.text)
-        print(f"HTTP {r.status_code} | {len(items)} elementos detectados. Primeros 10:")
-        for i in items[:10]:
-            print(f"  {i.key} | {i.title} | {i.url}")
-        if slug == "issste" and items:
-            sub = session.get(items[0].url, timeout=(15, 60))
-            (out / "subpagina.html").write_text(sub.text, encoding="utf-8")
-            wanted, others = parse_issste_attachments(sub.text, items[0].url)
-            print(f"Subpágina de ejemplo: {items[0].url}\n  anexo técnico/FOCON: {wanted}\n  otros: {others}")
-    else:
-        r = session.get(BIENESTAR_INDEX_URL, timeout=(15, 60))
-        (out / "listado.html").write_text(r.text, encoding="utf-8")
-        items = parse_bienestar(r.text)
-        print(f"HTTP {r.status_code} | HTML simple: {len(items)} IM")
-        if not items:
-            print("El HTML simple no trae el listado; probando con navegador (Playwright)...")
-            html = Bienestar(session)._render(BIENESTAR_INDEX_URL)
-            (out / "render.html").write_text(html, encoding="utf-8")
-            items = parse_bienestar(html)
-            print(f"Navegador: {len(items)} IM")
-        for i in items[:10]:
-            print(f"  {i.key} | {i.title[:90]} | {i.meta} | {i.url}")
+    url = ISSSTE_LIST_URL if slug == "issste" else IMSS_LIST_URL
+    r = session.get(url, timeout=(15, 60))
+    (out / "listado.html").write_text(r.text, encoding="utf-8")
+    items = parse_issste_list(r.text, url) if slug == "issste" else parse_imss(r.text)
+    print(f"HTTP {r.status_code} | {len(items)} elementos detectados. Primeros 10:")
+    for i in items[:10]:
+        print(f"  {i.key} | {i.title} | {i.url}")
+    if slug == "issste" and items:
+        sub = session.get(items[0].url, timeout=(15, 60))
+        (out / "subpagina.html").write_text(sub.text, encoding="utf-8")
+        wanted, others = parse_issste_attachments(sub.text, items[0].url)
+        print(f"Subpágina de ejemplo: {items[0].url}\n  anexo técnico/FOCON: {wanted}\n  otros: {others}")
     print(f"Archivos de diagnóstico en {out}")
-
-
-MESES = {m: i for i, m in enumerate(
-    "enero febrero marzo abril mayo junio julio agosto septiembre octubre noviembre diciembre".split(), 1)}
-
-
-def parse_fecha_es(text: str):
-    """'12 de noviembre de 2026, 13:32' -> datetime (o None)."""
-    from datetime import datetime
-    m = re.search(r"(\d{1,2}) de ([a-z]+) de (\d{4})(?:,? (\d{1,2}):(\d{2}))?", norm(text or ""))
-    if not m or m[2] not in MESES:
-        return None
-    return datetime(int(m[3]), MESES[m[2]], int(m[1]), int(m[4] or 0), int(m[5] or 0))
-
-
-def newest_first(items: list[Item]) -> list[Item]:
-    """Si todas traen fecha de envío (IMSS-Bienestar, orden aleatorio) se ordenan por ella; si no, queda el orden del sitio."""
-    dated = [(parse_fecha_es(i.meta.get("fecha_envio", "")), i) for i in items]
-    if items and all(d for d, _ in dated):
-        return [i for _, i in sorted(dated, key=lambda t: t[0], reverse=True)]
-    return list(items)
 
 
 def probe_downloads(session, tg: "Telegram | None" = None, per_source: int = 1) -> None:
@@ -511,7 +391,7 @@ def probe_downloads(session, tg: "Telegram | None" = None, per_source: int = 1) 
         src = cls(session)
         print(f"== {src.name}")
         try:
-            for it in newest_first(src.list_items(max_pages=1))[:per_source]:
+            for it in src.list_items(max_pages=1)[:per_source]:
                 try:
                     files = src.fetch_files(it, DOWNLOAD_DIR / "_prueba" / slug / safe_name(it.key.strip("/").replace("/", "_")))
                     print(f"  OK  {it.title[:70]} -> {[f'{f.name} ({f.stat().st_size} bytes)' if isinstance(f, Path) else f'{f.name} -> SOLO ENLACE ({f.size} bytes)' for f in files]}"

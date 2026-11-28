@@ -1,17 +1,17 @@
 [Unit]
-Description=Monitor de Investigaciones de Mercado (ISSSTE, IMSS, IMSS-Bienestar)
+Description=Monitor de Investigaciones de Mercado (ISSSTE, IMSS)
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=oneshot
-# Ajusta usuario y ruta a donde instales el proyecto
-User=brayan
-WorkingDirectory=/opt/monitor-im
-ExecStart=/opt/monitor-im/.venv/bin/python /opt/monitor-im/monitor_im.py
+# Usuario y rutas los llena deploy/instalar.sh al instalar
+User=__USER__
+WorkingDirectory=__DIR__
+ExecStart=__DIR__/.venv/bin/python __DIR__/monitor_im.py
 # Bajo impacto: prioridad mínima de CPU y disco, tope de recursos
 Nice=15
 IOSchedulingClass=idle
 CPUQuota=40%
-MemoryMax=1G
+MemoryMax=512M
 TimeoutStartSec=30min

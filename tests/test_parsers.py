@@ -48,63 +48,6 @@ def test_issste_attachments():
     assert len(wanted) == 2 and others == ["Oficio de solicitud"], (wanted, others)
 
 
-BIENESTAR_HTML = """
-<table><tr><th>1</th><td>Reglas de operación</td><td><a href="assets/doc/x.pdf">PDF</a></td></tr></table>
-<table>
-<tr><th>1:</th>
- <td><b>IM-223:</b> SERVICIO MÉDICO SUBROGADO DE LABORATORIO CLINICO 2026<br>
-  <b>FECHA DE ENVÍO DE SOLICITUD:</b> 12 de noviembre de 2026, 13:32<br>
-  <b>FECHA LÍMITE DE RECEPCIÓN:</b> 18 de noviembre de 2026, 10:00<br>
-  <b>FECHA LÍMITE DE RECEPCIÓN DE DUDAS:</b> 16 de noviembre de 2026, 10:00</td>
- <td><a href="https://stapubliccdn01.blob.core.windows.net/c/investigaciones_mercado/IM-223-2026.zip">DESCARGAR</a></td></tr>
-<tr><th>2:</th>
- <td><b>CHRAEI-IM26-213:</b> “Servicio Médico Integral de Laboratorio Clínico para el ejercicio 2027”<br>
-  <b>FECHA DE ENVÍO DE SOLICITUD:</b> 10 de noviembre de 2026, 10:00<br>
-  <b>FECHA LÍMITE DE RECEPCIÓN:</b> 17 de noviembre de 2026, 10:00<br>
-  <b>FECHA LÍMITE DE RECEPCIÓN DE DUDAS:</b> 13 de noviembre de 2026, 10:00</td>
- <td><a href="https://stapubliccdn01.blob.core.windows.net/c/investigaciones_mercado/CHRAEI-IM26-213.zip">DESCARGAR</a></td></tr>
-<tr><th>3:</th>
- <td><b>IM-CSG-113-2026:</b> SERVICIO DE MANTENIMIENTO: FOSA SÉPTICA Y BIODIGESTOR<br>
-  <b>FECHA DE ENVÍO DE SOLICITUD:</b> 11 de noviembre de 2026, 19:29<br>
-  <b>FECHA LÍMITE DE RECEPCIÓN:</b> 18 de noviembre de 2026, 11:00<br>
-  <b>FECHA LÍMITE DE RECEPCIÓN DE DUDAS:</b> 13 de noviembre de 2026, 11:00</td>
- <td><a href="https://stapubliccdn01.blob.core.windows.net/c/investigaciones_mercado/IM-CSG-113-2026.zip">DESCARGAR</a></td></tr>
-<tr><th>4:</th>
- <td><b>IM-CSG-097-2026:</b> SERVICIO INTEGRAL DE INSTALACIÓN<br>
-  <b>FECHA DE ENVÍO DE SOLICITUD:</b> 21 de octubre de 2026, 15:05<br>
-  <b>FECHA LÍMITE DE RECEPCIÓN:</b> 2 de noviembre de 2026, 11:00<br>
-  <b>FECHA LÍMITE DE RECEPCIÓN DE DUDAS:</b> 27 de octubre de 2026, 11:00<br>
-  <b>FECHA LÍMITE DE RECEPCIÓN POR AMPLIACIÓN DE PLAZO:</b> 10 de noviembre de 2026, 18:00</td>
- <td><a href="https://stapubliccdn01.blob.core.windows.net/c/investigaciones_mercado/IM-CSG-097-2026.zip">DESCARGAR</a></td></tr>
-</table>"""
-
-
-def test_bienestar():
-    items = m.parse_bienestar(BIENESTAR_HTML)
-    assert [i.key for i in items] == ["im 223", "chraei im26 213", "im csg 113 2026", "im csg 097 2026"], [i.key for i in items]
-    assert items[3].meta["limite_dudas"] == "27 de octubre de 2026, 11:00", items[3].meta
-    assert items[3].meta["ampliacion_plazo"] == "10 de noviembre de 2026, 18:00", items[3].meta
-    assert "ampliacion_plazo" not in items[0].meta
-    assert items[0].meta == {"fecha_envio": "12 de noviembre de 2026, 13:32",
-                             "limite_recepcion": "18 de noviembre de 2026, 10:00",
-                             "limite_dudas": "16 de noviembre de 2026, 10:00"}, items[0].meta
-    assert items[0].title.startswith("IM-223: SERVICIO MÉDICO SUBROGADO")
-    assert items[0].url.endswith("/investigaciones_mercado/IM-223-2026.zip")
-    assert "FOSA SÉPTICA" in items[2].title and items[2].meta["limite_dudas"].startswith("13 de noviembre")
-
-
-def test_fechas_y_mas_recientes():
-    from datetime import datetime
-    assert m.parse_fecha_es("12 de noviembre de 2026, 13:32") == datetime(2026, 11, 12, 13, 32)
-    assert m.parse_fecha_es("9 de Septiembre de 2026") == datetime(2026, 9, 9)
-    assert m.parse_fecha_es("sin fecha") is None
-    items = m.parse_bienestar(BIENESTAR_HTML)  # orden del sitio: 223, 213, 113, 097
-    assert [i.key for i in m.newest_first(items)] == [
-        "im 223", "im csg 113 2026", "chraei im26 213", "im csg 097 2026"], [i.key for i in m.newest_first(items)]
-    sin_fecha = [m.Item("IMSS", "a", "A"), m.Item("IMSS", "b", "B")]
-    assert [i.key for i in m.newest_first(sin_fecha)] == ["a", "b"]  # conserva el orden del sitio
-
-
 def test_limpieza_de_revisiones_anteriores():
     import requests
     with tempfile.TemporaryDirectory() as d:
@@ -175,11 +118,11 @@ def test_aviso_si_falla_descarga():
 def test_mensaje_sin_novedad():
     from datetime import datetime
     now = datetime(2026, 11, 12, 18, 45)
-    msg = m.no_news_message({"ISSSTE": "sin_novedad", "IMSS": "nuevas", "IMSS-Bienestar": "sin_novedad"}, now)
-    assert msg == "SIN NOVEDAD EN IM ISSSTE, IMSS-BIENESTAR\nRevisión: 12/11/2026 18:45", msg
-    msg = m.no_news_message({"ISSSTE": "error", "IMSS": "sin_novedad", "IMSS-Bienestar": "pendiente"}, now)
+    msg = m.no_news_message({"ISSSTE": "sin_novedad", "IMSS": "nuevas"}, now)
+    assert msg == "SIN NOVEDAD EN IM ISSSTE\nRevisión: 12/11/2026 18:45", msg
+    msg = m.no_news_message({"ISSSTE": "error", "IMSS": "sin_novedad"}, now)
     assert msg == "SIN NOVEDAD EN IM IMSS\n⚠️ No se pudo revisar: ISSSTE\nRevisión: 12/11/2026 18:45", msg
-    assert m.no_news_message({"ISSSTE": "nuevas", "IMSS": "baseline", "IMSS-Bienestar": "pendiente"}, now) is None
+    assert m.no_news_message({"ISSSTE": "nuevas", "IMSS": "baseline"}, now) is None
     assert "sin_novedad" not in (m.no_news_message({"IMSS": "error"}, now) or "")  # error != sin novedad
 
 
@@ -251,7 +194,7 @@ def test_deliver_enlace_si_excede():
         def document(self, p, c): self.docs.append(p.name)
 
     tg = FakeTG()
-    it = m.Item("IMSS-Bienestar", "k", "IM-9: Algo")
+    it = m.Item("IMSS", "k", "IM 9 Algo")
     big = m.Remote("IM CSG 0104.zip", "https://cdn.example/im/IM CSG 0104.zip", 80 * 1024 * 1024)
     m.deliver(tg, it, [big])
     assert tg.docs == [] and len(tg.msgs) == 1
