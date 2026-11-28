@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Instala el monitor de IM en este servidor Linux: revisiones programadas (L-V 8, 13, 18 y 23 h; fines 7:00 y 18:45,
-# hora de México) y el servicio que atiende los comandos de Telegram ("IM", "revisar IM").
+# hora de México) y el servicio que atiende los comandos de Telegram (/im, /revisar).
 # Uso, desde la carpeta del proyecto:   bash deploy/instalar.sh
 set -euo pipefail
 
@@ -48,11 +48,10 @@ Listo. Siguiente:
   1) Línea base (registra lo ya publicado SIN mandar archivos):
        sudo systemctl start monitor-im.service
   2) Revisiones: L-V 8:00, 13:00, 18:00 y 23:00; sábado y domingo 7:00 y 18:45.
-     En el grupo de Telegram, escribir "IM" o "revisar IM" lanza una revisión al momento.
+     En el grupo de Telegram, el comando /im (o /revisar) lanza una revisión al momento.
   Logs:  journalctl -u monitor-im.service -n 50   |   tail -f $DIR/logs/monitor_im.log
          journalctl -u monitor-im-bot.service -n 50   (comandos de Telegram)
 
-Comandos de Telegram: si el bot no responde a "IM" escrito a secas, en @BotFather usa /setprivacy -> Disable
-(y saca y vuelve a meter el bot al grupo), o hazlo administrador del grupo. "/im" funciona siempre.
+Comandos de Telegram: solo se activan con la diagonal (/im, /revisar); un mensaje normal nunca activa el bot.
 Usa un bot PROPIO para IM: si otro proceso usa el mismo bot con getUpdates, se estorban.
 MSG

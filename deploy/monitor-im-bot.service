@@ -1,5 +1,5 @@
 [Unit]
-Description=Monitor IM - escucha de comandos de Telegram ("IM", "revisar IM")
+Description=Monitor IM - escucha de comandos de Telegram (/im, /revisar)
 After=network-online.target
 Wants=network-online.target
 

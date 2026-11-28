@@ -334,11 +334,13 @@ def test_imss_no_reintenta_y_dry_run_tampoco():
 
 
 def test_comandos_de_telegram():
-    for si in ["IM", "im", "Im", "revisar IM", "Revisar im", "revisión IM", "revision im", "IM.", "  IM  ",
-               "/im", "/IM", "/revisar_im", "/revisar im", "/im@MonitorIMBot", "/revisar", "/revision"]:
+    for si in ["/im", "/IM", "/Im", "/revisar", "/revision", "/revisión", "/revisar_im", "/revisar im",
+               "/revision_im", "/im@MonitorIMBot", "/revisar@MonitorIMBot", "  /im  "]:
         assert m.is_trigger(si), si
-    for no in ["", None, "revisar", "revision", "IM nueva", "ya revisaron IM?", "hola", "imss", "im issste",
-               "revisar IM por favor", "mira la IM"]:
+    # Sin diagonal NO se activa, aunque diga exactamente "IM" o "revisar IM"
+    for no in ["", None, "IM", "im", "Im", "revisar IM", "revisión IM", "revision im", "revisar", "IM.",
+               "hola", "imss", "ya revisaron IM?", "mira /im", "hola /im", "/imss", "/im nueva", "/start",
+               "/revisar todo", "/", "//im"]:
         assert not m.is_trigger(no), no
 
 
@@ -364,13 +366,14 @@ def test_listener_atiende_solo_el_grupo_y_no_duplica():
                                             "from": {"first_name": "Ana"}}}
 
     L.handle(upd("hola a todos"))                       # no es comando
-    L.handle(upd("IM", chat=-999))                      # otro chat: ignorado
-    L.handle(upd("IM", edad=600))                       # mensaje viejo: ignorado
+    L.handle(upd("revisar IM"))                         # sin diagonal: no activa nada
+    L.handle(upd("/im", chat=-999))                     # otro chat: ignorado
+    L.handle(upd("/im", edad=600))                     # mensaje viejo: ignorado
     assert lanzados == [] and tg.msgs == []
-    L.handle(upd("revisar IM"))                         # válido: lanza una revisión manual
+    L.handle(upd("/revisar_im"))                       # válido: lanza una revisión manual
     assert len(lanzados) == 1 and "--manual" in lanzados[0] and "--sin-espera" in lanzados[0]
     assert tg.msgs == ["🔎 Revisando IM (ISSSTE e IMSS)…"], tg.msgs
-    L.handle(upd("IM"))                                 # mientras corre: no lanza otra
+    L.handle(upd("/im"))                                # mientras corre: no lanza otra
     assert len(lanzados) == 1 and "Ya hay una revisión en curso" in tg.msgs[-1]
     L.proc.vivo = False                                 # terminó: ya se puede otra
     L.handle(upd("/im"))
@@ -399,7 +402,7 @@ def test_listener_poll_offset_y_conflicto():
     ahora = int(time.time())
     tg = _TG()
     tg.api = "https://api.telegram.org/botX"
-    msg = {"update_id": 41, "message": {"chat": {"id": 7}, "text": "IM", "date": ahora}}
+    msg = {"update_id": 41, "message": {"chat": {"id": 7}, "text": "/im", "date": ahora}}
     tg.http = _Http([_R(200, {"result": [msg]}), _R(200), _R(500), requests.ConnectionError("x"),
                      _R(401), _R(409)])
     lanz = []

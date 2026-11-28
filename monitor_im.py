@@ -9,7 +9,7 @@ Uso:
   python monitor_im.py --dry-run       # detecta y descarga, pero no manda ni marca nada
   python monitor_im.py --descubrir issste|imss   # vuelca HTML para validar selectores
   python monitor_im.py --probar-descarga [--enviar]         # prueba con la IM más reciente de cada fuente
-  python monitor_im.py --escuchar                           # atiende 'IM' / 'revisar IM' en el grupo de Telegram
+  python monitor_im.py --escuchar                           # atiende /im y /revisar en el grupo de Telegram
   python monitor_im.py --fuente imss   # solo una fuente
 """
 import argparse
@@ -436,21 +436,21 @@ def probe_downloads(session, tg: "Telegram | None" = None, per_source: int = 1) 
 
 
 # ------------------------------------------------- comandos de Telegram
-TRIGGERS = {"im", "revisar im", "revision im"}
-TRIGGERS_SOLO_CON_DIAGONAL = {"revisar", "revision"}  # "/revisar" sí; "revisar" suelto en el chat no
+TRIGGERS = {"im", "revisar", "revisar im", "revision", "revision im"}
 EXIT_NO_REINTENTAR = 78  # systemd: RestartPreventExitStatus=78
 
 
 def is_trigger(text: str | None) -> bool:
-    """'IM', 'revisar IM', 'revisión IM', '/im', '/revisar_im', '/im@MiBot'. Debe ser el mensaje completo."""
+    """Solo comandos con diagonal: /im, /revisar, /revisar_im, /revision, /im@MiBot.
+    Un mensaje sin "/" (aunque diga "IM" o "revisar IM") nunca activa el bot."""
     t = (text or "").strip()
-    diagonal = t.startswith("/")
-    t = norm(re.sub(r"@\w+$", "", t.lstrip("/")).strip())
-    return t in TRIGGERS or (diagonal and t in TRIGGERS_SOLO_CON_DIAGONAL)
+    if not t.startswith("/"):
+        return False
+    return norm(re.sub(r"@\w+$", "", t[1:]).strip()) in TRIGGERS  # t[1:]: solo una diagonal
 
 
 class Listener:
-    """Escucha el grupo (long polling). Un comando lanza una revisión manual igual a la programada.
+    """Escucha el grupo (long polling). Un comando con diagonal (/im, /revisar) lanza una revisión manual igual a la programada.
     Solo atiende al grupo configurado en TELEGRAM_CHAT_ID."""
     MAX_AGE = 120  # ignora mensajes más viejos (por si el servicio estuvo caído)
 
@@ -500,7 +500,7 @@ class Listener:
         return "ok"
 
     def run(self) -> int:
-        log.info("Escuchando comandos en el grupo %s (IM, revisar IM)", self.chat_id)
+        log.info("Escuchando comandos en el grupo %s (/im, /revisar)", self.chat_id)
         while True:
             res = self.poll_once()
             if res == "fatal":
@@ -674,7 +674,7 @@ def main() -> int:
                     help="con --probar-descarga: además envía esas IM a Telegram marcadas como PRUEBA")
     ap.add_argument("--cantidad", type=int, default=1, help="con --probar-descarga: IM por fuente (default 1)")
     ap.add_argument("--escuchar", action="store_true",
-                    help="queda escuchando el grupo de Telegram: 'IM' / 'revisar IM' lanza una revisión")
+                    help="queda escuchando el grupo de Telegram: /im o /revisar lanza una revisión")
     ap.add_argument("--manual", action="store_true", help="revisión pedida por comando (avisa si ya hay una en curso)")
     args = ap.parse_args()
 
