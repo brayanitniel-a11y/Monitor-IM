@@ -9,16 +9,20 @@ Uso:
   python monitor_im.py --dry-run       # detecta y descarga, pero no manda ni marca nada
   python monitor_im.py --descubrir issste|imss   # vuelca HTML para validar selectores
   python monitor_im.py --probar-descarga [--enviar]         # prueba con la IM más reciente de cada fuente
+  python monitor_im.py --escuchar                           # atiende 'IM' / 'revisar IM' en el grupo de Telegram
   python monitor_im.py --fuente imss   # solo una fuente
 """
 import argparse
 import fcntl
+import json
 import logging
+import logging.handlers
 import os
 import random
 import re
 import shutil
 import sqlite3
+import subprocess
 import sys
 import time
 import unicodedata
@@ -142,19 +146,36 @@ def download(session: requests.Session, url: str, dest_dir: Path, filename: str 
         raise
 
 
-def purge_downloads() -> None:
-    """Borra lo descargado en revisiones anteriores: ya fue reportado (o se reintentará desde cero)."""
+def retention_days() -> float:
+    try:
+        return float(os.environ.get("RETENCION_DIAS", "4"))
+    except ValueError:
+        return 4.0
+
+
+def purge_downloads(max_age_days: float | None = None) -> None:
+    """Borra los archivos descargados con más de RETENCION_DIAS (4) días y las carpetas que queden vacías.
+    Antes de ese plazo se conservan, para poder reenviarlos o consultarlos en el servidor."""
     if not DOWNLOAD_DIR.exists():
         return
-    n = 0
-    for child in DOWNLOAD_DIR.iterdir():
-        if child.is_dir():
-            shutil.rmtree(child, ignore_errors=True)
-        else:
-            child.unlink(missing_ok=True)
-        n += 1
-    if n:
-        log.info("Limpieza: se borraron %d carpeta(s)/archivo(s) de revisiones anteriores", n)
+    days = retention_days() if max_age_days is None else max_age_days
+    limit = time.time() - days * 86400
+    removed = 0
+    for f in DOWNLOAD_DIR.rglob("*"):
+        try:
+            if f.is_file() and not f.is_symlink() and f.stat().st_mtime < limit:
+                f.unlink(missing_ok=True)
+                removed += 1
+        except OSError:
+            continue
+    folders = [d for d in DOWNLOAD_DIR.rglob("*") if d.is_dir() and not d.is_symlink()]
+    for d in sorted(folders, key=lambda p: len(p.parts), reverse=True):  # de adentro hacia afuera
+        try:
+            d.rmdir()  # solo si quedó vacía
+        except OSError:
+            pass
+    if removed:
+        log.info("Limpieza: se borraron %d archivo(s) con más de %g días", removed, days)
 
 
 # ------------------------------------------------------------------- modelo
@@ -414,6 +435,93 @@ def probe_downloads(session, tg: "Telegram | None" = None, per_source: int = 1) 
             src.close()
 
 
+# ------------------------------------------------- comandos de Telegram
+TRIGGERS = {"im", "revisar im", "revision im"}
+TRIGGERS_SOLO_CON_DIAGONAL = {"revisar", "revision"}  # "/revisar" sí; "revisar" suelto en el chat no
+EXIT_NO_REINTENTAR = 78  # systemd: RestartPreventExitStatus=78
+
+
+def is_trigger(text: str | None) -> bool:
+    """'IM', 'revisar IM', 'revisión IM', '/im', '/revisar_im', '/im@MiBot'. Debe ser el mensaje completo."""
+    t = (text or "").strip()
+    diagonal = t.startswith("/")
+    t = norm(re.sub(r"@\w+$", "", t.lstrip("/")).strip())
+    return t in TRIGGERS or (diagonal and t in TRIGGERS_SOLO_CON_DIAGONAL)
+
+
+class Listener:
+    """Escucha el grupo (long polling). Un comando lanza una revisión manual igual a la programada.
+    Solo atiende al grupo configurado en TELEGRAM_CHAT_ID."""
+    MAX_AGE = 120  # ignora mensajes más viejos (por si el servicio estuvo caído)
+
+    def __init__(self, tg: "Telegram", chat_id: str, popen=subprocess.Popen):
+        self.tg, self.chat_id, self.popen = tg, str(chat_id), popen
+        self.offset = None
+        self.proc = None
+        self.conflicts: list[float] = []
+
+    def handle(self, update: dict) -> None:
+        msg = update.get("message") or {}
+        if str((msg.get("chat") or {}).get("id")) != self.chat_id:
+            return
+        if time.time() - msg.get("date", 0) > self.MAX_AGE or not is_trigger(msg.get("text")):
+            return
+        log.info("Comando recibido de %s: %r", (msg.get("from") or {}).get("first_name", "?"), msg.get("text"))
+        if self.proc is not None and self.proc.poll() is None:
+            self.tg.message("⏳ Ya hay una revisión en curso. Te aviso al terminar.")
+            return
+        self.tg.message("🔎 Revisando IM (ISSSTE e IMSS)…")
+        self.proc = self.popen([sys.executable, str(BASE / "monitor_im.py"), "--manual", "--sin-espera"],
+                               cwd=str(BASE))
+
+    def poll_once(self) -> str:
+        """Devuelve: ok | error | conflicto | fatal."""
+        try:
+            r = self.tg.http.get(f"{self.tg.api}/getUpdates", timeout=65, params={
+                "timeout": 50, "offset": self.offset, "allowed_updates": json.dumps(["message"])})
+        except requests.RequestException as e:
+            log.warning("getUpdates falló: %s", e)
+            return "error"
+        if r.status_code == 409:
+            log.error("Conflicto (409): otro proceso usa este bot con getUpdates o webhook: %s", r.text[:200])
+            return "conflicto"
+        if r.status_code in (401, 404):
+            log.error("Telegram rechazó el token (HTTP %s)", r.status_code)
+            return "fatal"
+        if r.status_code != 200:
+            log.warning("getUpdates HTTP %s", r.status_code)
+            return "error"
+        for u in r.json().get("result", []):
+            self.offset = u["update_id"] + 1
+            try:
+                self.handle(u)
+            except Exception:
+                log.exception("Error atendiendo un mensaje")
+        return "ok"
+
+    def run(self) -> int:
+        log.info("Escuchando comandos en el grupo %s (IM, revisar IM)", self.chat_id)
+        while True:
+            res = self.poll_once()
+            if res == "fatal":
+                return EXIT_NO_REINTENTAR
+            if res == "conflicto":
+                now = time.time()
+                self.conflicts = [t for t in self.conflicts if now - t < 60] + [now]
+                if len(self.conflicts) >= 3:
+                    try:
+                        self.tg.message("⚠️ El bot de comandos de IM choca con otro proceso que usa el mismo bot de "
+                                        "Telegram. Dejo de escuchar para no afectarlo. Crea un bot propio para IM "
+                                        "(@BotFather) y pon su token en .env.")
+                    except Exception:
+                        pass
+                    log.error("Conflicto repetido: dejo de escuchar (código %d)", EXIT_NO_REINTENTAR)
+                    return EXIT_NO_REINTENTAR
+                time.sleep(5)
+            elif res == "error":
+                time.sleep(10)
+
+
 # ------------------------------------------------------------------ principal
 def run_source(cls, state: State, tg: Telegram | None, session, args, final: bool = True) -> str:
     """Devuelve: baseline | nuevas | pendiente (alguna descarga falló) | sin_novedad | dry | error.
@@ -565,11 +673,16 @@ def main() -> int:
     ap.add_argument("--enviar", action="store_true",
                     help="con --probar-descarga: además envía esas IM a Telegram marcadas como PRUEBA")
     ap.add_argument("--cantidad", type=int, default=1, help="con --probar-descarga: IM por fuente (default 1)")
+    ap.add_argument("--escuchar", action="store_true",
+                    help="queda escuchando el grupo de Telegram: 'IM' / 'revisar IM' lanza una revisión")
+    ap.add_argument("--manual", action="store_true", help="revisión pedida por comando (avisa si ya hay una en curso)")
     args = ap.parse_args()
 
     LOG_DIR.mkdir(exist_ok=True)
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s",
-                        handlers=[logging.FileHandler(LOG_DIR / "monitor_im.log"), logging.StreamHandler()])
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", handlers=[
+        logging.handlers.RotatingFileHandler(LOG_DIR / ("escuchar.log" if args.escuchar else "monitor_im.log"),
+                                             maxBytes=1_000_000, backupCount=3, encoding="utf-8"),
+        logging.StreamHandler()])
     session = make_session()
 
     if args.descubrir:
@@ -583,12 +696,22 @@ def main() -> int:
         probe_downloads(session, Telegram(token, chat) if args.enviar else None, args.cantidad)
         return 0
 
+    token, chat = os.environ.get("TELEGRAM_BOT_TOKEN"), os.environ.get("TELEGRAM_CHAT_ID")
+    tg = Telegram(token, chat) if token and chat else None
+    if args.escuchar:
+        if not tg:
+            print("Falta TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID en .env")
+            return EXIT_NO_REINTENTAR
+        return Listener(tg, chat).run()
+
     STATE_DIR.mkdir(exist_ok=True)
     lock = open(STATE_DIR / ".lock", "w")
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         log.warning("Ya hay otra revisión de IM corriendo; salgo.")
+        if args.manual and tg:
+            tg.message("⏳ Ya hay una revisión en curso (la programada). Te aviso al terminar.")
         return 0
 
     try:
@@ -599,8 +722,6 @@ def main() -> int:
     if not args.sin_espera and not args.dry_run:
         time.sleep(random.uniform(0, float(os.environ.get("JITTER_SECONDS", "90"))))
 
-    token, chat = os.environ.get("TELEGRAM_BOT_TOKEN"), os.environ.get("TELEGRAM_CHAT_ID")
-    tg = Telegram(token, chat) if token and chat else None
     state = State(STATE_DIR / "im.db")
     statuses = {}
     slugs = [args.fuente] if args.fuente else sorted(SOURCES, key=lambda k: getattr(SOURCES[k], "retry", False))

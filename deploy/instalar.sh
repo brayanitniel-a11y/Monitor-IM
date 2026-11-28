@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Instala el monitor de IM en este servidor Linux y lo programa a las 7:00 y 18:45 (hora de México).
+# Instala el monitor de IM en este servidor Linux: revisiones programadas (L-V 8, 13, 18 y 23 h; fines 7:00 y 18:45,
+# hora de México) y el servicio que atiende los comandos de Telegram ("IM", "revisar IM").
 # Uso, desde la carpeta del proyecto:   bash deploy/instalar.sh
 set -euo pipefail
 
@@ -33,11 +34,12 @@ echo "==> Prueba real contra los sitios (baja la IM más reciente de cada fuente
 .venv/bin/python monitor_im.py --probar-descarga --enviar
 
 echo "==> Programación (systemd)"
-for f in monitor-im.service monitor-im.timer; do
+for f in monitor-im.service monitor-im.timer monitor-im-bot.service; do
   sed -e "s|__DIR__|$DIR|g" -e "s|__USER__|$USER_NAME|g" "deploy/$f" | sudo tee "/etc/systemd/system/$f" >/dev/null
 done
 sudo systemctl daemon-reload
 sudo systemctl enable --now monitor-im.timer
+sudo systemctl enable --now monitor-im-bot.service
 systemctl list-timers monitor-im.timer --no-pager
 
 cat <<MSG
@@ -45,6 +47,12 @@ cat <<MSG
 Listo. Siguiente:
   1) Línea base (registra lo ya publicado SIN mandar archivos):
        sudo systemctl start monitor-im.service
-  2) Desde ahí, a las 7:00 y 18:45 solo llegan IM nuevas o "SIN NOVEDAD".
+  2) Revisiones: L-V 8:00, 13:00, 18:00 y 23:00; sábado y domingo 7:00 y 18:45.
+     En el grupo de Telegram, escribir "IM" o "revisar IM" lanza una revisión al momento.
   Logs:  journalctl -u monitor-im.service -n 50   |   tail -f $DIR/logs/monitor_im.log
+         journalctl -u monitor-im-bot.service -n 50   (comandos de Telegram)
+
+Comandos de Telegram: si el bot no responde a "IM" escrito a secas, en @BotFather usa /setprivacy -> Disable
+(y saca y vuelve a meter el bot al grupo), o hazlo administrador del grupo. "/im" funciona siempre.
+Usa un bot PROPIO para IM: si otro proceso usa el mismo bot con getUpdates, se estorban.
 MSG

@@ -1,0 +1,23 @@
+[Unit]
+Description=Monitor IM - escucha de comandos de Telegram ("IM", "revisar IM")
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Usuario y rutas los llena deploy/instalar.sh al instalar
+User=__USER__
+WorkingDirectory=__DIR__
+ExecStart=__DIR__/.venv/bin/python __DIR__/monitor_im.py --escuchar
+Restart=always
+RestartSec=10
+# 78 = token inválido o conflicto con otro bot: reiniciar solo molestaría al otro bot
+RestartPreventExitStatus=78
+# Las revisiones que lance un comando corren dentro de este servicio y heredan estos límites
+Nice=15
+IOSchedulingClass=idle
+CPUQuota=40%
+MemoryMax=512M
+
+[Install]
+WantedBy=multi-user.target

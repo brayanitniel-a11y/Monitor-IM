@@ -1,10 +1,11 @@
 [Unit]
-Description=Revisa IM a las 7:00 y 18:45 (hora de México)
+Description=Revisa IM: L-V 8:00, 13:00, 18:00 y 23:00; sábado y domingo 7:00 y 18:45 (hora de México)
 
 [Timer]
-# Si el servidor no está en hora de CDMX, deja la zona explícita en cada línea
-OnCalendar=*-*-* 07:00:00 America/Mexico_City
-OnCalendar=*-*-* 18:45:00 America/Mexico_City
+# La zona va explícita en cada línea: no depende de la hora del servidor
+OnCalendar=Mon..Fri *-*-* 08,13,18,23:00:00 America/Mexico_City
+OnCalendar=Sat,Sun *-*-* 07:00:00 America/Mexico_City
+OnCalendar=Sat,Sun *-*-* 18:45:00 America/Mexico_City
 RandomizedDelaySec=60
 Persistent=false
 

@@ -1,6 +1,14 @@
 # Monitor de Investigaciones de Mercado (IM)
 
-Revisa **ISSSTE** e **IMSS** a las **7:00 y 18:45** (hora de México), detecta IM nuevas, baja sus archivos y los manda a Telegram. Una IM ya detectada **no se vuelve a enviar**.
+Revisa **ISSSTE** e **IMSS**, detecta IM nuevas, baja sus archivos y los manda a Telegram. Una IM ya detectada **no se vuelve a enviar**.
+
+| Cuándo revisa (hora de México) | |
+|---|---|
+| Lunes a viernes | **8:00, 13:00, 18:00 y 23:00** |
+| Sábado y domingo | **7:00 y 18:45** |
+| A pedido | Escribir **`IM`** o **`revisar IM`** en el grupo de Telegram |
+
+Los días festivos no se distinguen: cuentan como el día de la semana que sean.
 
 IMSS-Bienestar ya no se monitorea: el portal dejó de publicar procedimientos por ese medio.
 
@@ -15,12 +23,26 @@ IMSS-Bienestar ya no se monitorea: el portal dejó de publicar procedimientos po
 git clone https://github.com/brayanitniel-a11y/Monitor-IM.git /opt/monitor-im   # o copia la carpeta
 cd /opt/monitor-im
 bash deploy/instalar.sh        # 1.ª vez: crea .env y se detiene
-nano .env                      # TELEGRAM_BOT_TOKEN y TELEGRAM_CHAT_ID (puede ser el mismo bot/grupo de los otros monitores)
-bash deploy/instalar.sh        # 2.ª vez: prueba real + programación
+nano .env                      # TELEGRAM_BOT_TOKEN (bot propio de IM) y TELEGRAM_CHAT_ID (el grupo)
+bash deploy/instalar.sh        # 2.ª vez: prueba real + programación + comandos de Telegram
 sudo systemctl start monitor-im.service   # línea base (ver abajo)
 ```
 
-El instalador crea el entorno virtual, corre las pruebas, hace una **prueba real** (baja la IM más reciente de cada fuente y la manda al grupo marcada como "🧪 PRUEBA"), instala el timer de systemd y lo activa. No necesita navegador ni dependencias del sistema: solo `python3` y `pip`.
+El instalador crea el entorno virtual, corre las pruebas, hace una **prueba real** (baja la IM más reciente de cada fuente y la manda al grupo marcada como "🧪 PRUEBA"), instala el timer de systemd y el servicio que atiende los comandos de Telegram, y los activa. No necesita navegador ni dependencias del sistema: solo `python3` y `pip`.
+
+## Comandos de Telegram
+
+El servicio `monitor-im-bot` escucha el grupo. Estos mensajes lanzan una revisión al momento (igual a la programada):
+
+- `IM`, `revisar IM`, `revisión IM` (el mensaje completo, en mayúsculas o minúsculas)
+- `/im`, `/revisar` (funcionan siempre, aunque el bot no lea los mensajes normales del grupo)
+
+Responde "🔎 Revisando IM…" y, al terminar, llega el resultado de siempre (IM nuevas o `SIN NOVEDAD …`). Si ya hay una revisión corriendo, avisa "⏳ Ya hay una revisión en curso" y no lanza otra. Solo atiende al grupo de `TELEGRAM_CHAT_ID`; ignora otros chats y mensajes de más de 2 minutos.
+
+**Configuración del bot en Telegram (una vez):**
+1. Crea un bot propio para IM con **@BotFather** (`/newbot`), pon su token en `.env` y agrégalo al grupo.
+2. Para que lea `IM` y `revisar IM` escritos a secas, en @BotFather usa `/setprivacy` → *Disable* (después saca al bot del grupo y vuélvelo a meter), o hazlo **administrador** del grupo. Si no, solo responderá a `/im`.
+3. **No compartas el token con otro bot que también lea mensajes**: dos procesos con el mismo token se quitan los mensajes entre sí. Si el servicio detecta ese conflicto, avisa en el grupo y se detiene (código 78) para no afectar al otro bot.
 
 ## Primera corrida = línea base
 
@@ -37,27 +59,29 @@ La primera vez que corre cada fuente registra todo lo ya publicado **sin mandar 
 
 ## Limpieza de archivos
 
-Los archivos de una IM se conservan en `descargas/` solo hasta la **siguiente revisión**: al arrancar, el monitor borra todo lo descargado antes (ya fue reportado). Si una descarga falla, se borra y se reintenta desde cero.
+Los archivos que se mandan a Telegram se guardan en `descargas/` y **se conservan 4 días como máximo** (`RETENCION_DIAS`). En cada revisión el monitor borra los archivos con más de 4 días y las carpetas que queden vacías, para no saturar el disco. Lo descargado de una IM no se vuelve a bajar ni a mandar. El log (`logs/`) se rota solo: 4 archivos de 1 MB como máximo.
 
 ## Para no interferir con los otros monitores
 
 - Prioridad baja (`nice`, `ionice idle`, tope de 40 % de CPU y 512 MB de memoria en systemd).
 - Candado de ejecución: si ya hay una corrida, la segunda sale sin hacer nada.
 - Espera aleatoria al arrancar, pausas de 1.5–3.5 s entre peticiones y una sola petición a la vez.
-- 7:00 y 18:45 quedan fuera de las horas del monitor de ComprasMX (8:00, 13:00, 18:00, 21:00).
+- Los horarios entre semana (8:00, 13:00, 18:00) coinciden con los del monitor de ComprasMX: no se estorban porque cada uno tiene su propio candado, el IM corre con prioridad baja y cada corrida arranca con una espera aleatoria de hasta ~2.5 min. Si notas lentitud, se puede desfasar el IM unos minutos (`OnCalendar` en `deploy/monitor-im.timer`).
 
 ## Operación
 
 ```bash
 systemctl list-timers monitor-im.timer              # próximas corridas
-sudo systemctl start monitor-im.service             # correr ahora
-journalctl -u monitor-im.service -n 50              # últimos logs
+sudo systemctl start monitor-im.service             # correr ahora (o escribir "IM" en el grupo)
+journalctl -u monitor-im.service -n 50              # últimos logs de las revisiones
+journalctl -u monitor-im-bot.service -n 50          # logs de los comandos de Telegram
+sudo systemctl restart monitor-im-bot.service       # reiniciar la escucha de comandos
 tail -f logs/monitor_im.log
 .venv/bin/python monitor_im.py --descubrir issste   # diagnóstico: vuelca HTML y lista lo detectado (también: imss)
 .venv/bin/python monitor_im.py --probar-descarga --enviar   # prueba real a Telegram
 ```
 
-Variables opcionales en `.env`: `ISSSTE_PAGES` (páginas del listado por corrida), `ISSSTE_BASELINE_PAGES`, `JITTER_SECONDS`, `TZ_NAME`, `ISSSTE_TLS_FALLBACK=0` (desactiva el reintento sin verificar certificado, solo para `issste.gob.mx`).
+Variables opcionales en `.env`: `RETENCION_DIAS`, `ISSSTE_PAGES` (páginas del listado por corrida), `ISSSTE_BASELINE_PAGES`, `JITTER_SECONDS`, `TZ_NAME`, `ISSSTE_TLS_FALLBACK=0` (desactiva el reintento sin verificar certificado, solo para `issste.gob.mx`).
 
 Si prefieres cron en lugar de systemd: `deploy/crontab.example`.
 

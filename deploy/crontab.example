@@ -1,5 +1,10 @@
 # Alternativa a systemd (el instalador usa systemd; esto es solo si prefieres cron).
 # flock evita que dos corridas se encimen; nice -n 15 e ionice dejan pasar a los demás procesos.
+# Los comandos de Telegram ("IM", "revisar IM") necesitan además el servicio que escucha:
+#   .venv/bin/python monitor_im.py --escuchar    (déjalo corriendo con systemd, tmux o similar)
 CRON_TZ=America/Mexico_City
-0 7 * * *   cd /opt/monitor-im && nice -n 15 ionice -c3 flock -n /tmp/monitor-im.cron.lock .venv/bin/python monitor_im.py >> logs/cron.log 2>&1
-45 18 * * * cd /opt/monitor-im && nice -n 15 ionice -c3 flock -n /tmp/monitor-im.cron.lock .venv/bin/python monitor_im.py >> logs/cron.log 2>&1
+# Lunes a viernes: 8:00, 13:00, 18:00 y 23:00
+0 8,13,18,23 * * 1-5 cd /opt/monitor-im && nice -n 15 ionice -c3 flock -n /tmp/monitor-im.cron.lock .venv/bin/python monitor_im.py >> logs/cron.log 2>&1
+# Sábado y domingo: 7:00 y 18:45
+0 7 * * 0,6   cd /opt/monitor-im && nice -n 15 ionice -c3 flock -n /tmp/monitor-im.cron.lock .venv/bin/python monitor_im.py >> logs/cron.log 2>&1
+45 18 * * 0,6 cd /opt/monitor-im && nice -n 15 ionice -c3 flock -n /tmp/monitor-im.cron.lock .venv/bin/python monitor_im.py >> logs/cron.log 2>&1
