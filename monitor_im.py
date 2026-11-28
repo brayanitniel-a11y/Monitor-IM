@@ -192,6 +192,7 @@ class State:
     def __init__(self, path: Path):
         path.parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(path)
+        self.last_error: dict[str, str] = {}
         self.db.executescript("""
             CREATE TABLE IF NOT EXISTS seen(
                 source TEXT, key TEXT, title TEXT, first_seen TEXT, status TEXT,
@@ -243,6 +244,7 @@ class Imss:
     """Lista estática; cada enlace baja directo el zip/rar de la IM."""
     name = "IMSS"
     slug = "imss"
+    retry = False
 
     def __init__(self, session, **_):
         self.s = session
@@ -284,6 +286,7 @@ class Issste:
     """gob.mx: listado de documentos -> subpágina -> adjuntos (anexo técnico y FOCON)."""
     name = "ISSSTE"
     slug = "issste"
+    retry = True  # si falla, se reintenta a los N minutos (ver run_with_retries)
 
     def __init__(self, session, **_):
         self.s = session
@@ -412,8 +415,11 @@ def probe_downloads(session, tg: "Telegram | None" = None, per_source: int = 1) 
 
 
 # ------------------------------------------------------------------ principal
-def run_source(cls, state: State, tg: Telegram | None, session, args) -> str:
-    """Devuelve: baseline | nuevas | pendiente | sin_novedad | dry | error."""
+def run_source(cls, state: State, tg: Telegram | None, session, args, final: bool = True) -> str:
+    """Devuelve: baseline | nuevas | pendiente (alguna descarga falló) | sin_novedad | dry | error.
+
+    final=False (intento intermedio de una fuente con reintentos): no avisa del fallo ni suma a los
+    contadores; eso se hace solo en el último intento."""
     src = cls(session)
     baseline_pages = int(os.environ.get("ISSSTE_BASELINE_PAGES", "15"))
     routine_pages = int(os.environ.get("ISSSTE_PAGES", "2"))
@@ -447,8 +453,9 @@ def run_source(cls, state: State, tg: Telegram | None, session, args) -> str:
                 log.error("%s: falló la descarga de %s: %s (se reintenta en la próxima revisión)",
                           src.name, it.title, e)
                 failed += 1
-                n = state.dl_fail(src.name, it.key)
-                if tg and not args.dry_run and n in (1, 6):
+                state.last_error[src.name] = f"{type(e).__name__}: {str(e)[:200]}"
+                n = state.dl_fail(src.name, it.key) if final else 0
+                if tg and not args.dry_run and final and n in (1, 6):
                     tg.message(f"⚠️ IM {src.name}: no pude descargar «{it.title[:120]}» (intento {n}).\n"
                                f"{type(e).__name__}: {str(e)[:250]}\nLo reintento en la próxima revisión.\n{it.url}")
                 continue
@@ -462,9 +469,13 @@ def run_source(cls, state: State, tg: Telegram | None, session, args) -> str:
         state.ok(src.name)
         if args.dry_run:
             return "dry"
-        return "nuevas" if delivered else ("pendiente" if failed else "sin_novedad")
+        # Cualquier descarga pendiente manda: dispara el reintento aunque otras IM sí se hayan enviado.
+        return "pendiente" if failed else ("nuevas" if delivered else "sin_novedad")
     except Exception as e:
         log.exception("%s: error en la revisión", src.name)
+        state.last_error[src.name] = f"{type(e).__name__}: {str(e)[:200]}"
+        if not final:
+            return "error"
         fails, notified = state.fail(src.name)
         if tg and fails >= 3 and not notified and not args.dry_run:
             tg.message(f"⚠️ Monitor IM: {src.name} falló {fails} revisiones seguidas. Último error: {e}")
@@ -472,6 +483,27 @@ def run_source(cls, state: State, tg: Telegram | None, session, args) -> str:
         return "error"
     finally:
         src.close()
+
+
+def run_with_retries(cls, state: State, tg: Telegram | None, session, args) -> str:
+    """ISSSTE: si falla (listado o descarga) se reintenta a los ISSSTE_REINTENTO_MIN minutos (10),
+    máximo ISSSTE_REINTENTOS veces (3) y luego se da por no revisada hasta la siguiente hora programada.
+    Un reintento repite solo lo pendiente: lo ya enviado está marcado y no se vuelve a mandar."""
+    retries = int(os.environ.get("ISSSTE_REINTENTOS", "3")) if getattr(cls, "retry", False) and not args.dry_run else 0
+    wait_min = float(os.environ.get("ISSSTE_REINTENTO_MIN", "10"))
+    status = ""
+    for attempt in range(retries + 1):
+        last = attempt == retries
+        status = run_source(cls, state, tg, session, args, final=last)
+        if status not in ("error", "pendiente") or last:
+            return status
+        err = state.last_error.get(cls.name, "")
+        log.warning("%s: intento %d/%d falló (%s); reintento en %g min", cls.name, attempt + 1, retries + 1, err, wait_min)
+        if tg and attempt == 0:
+            tg.message(f"⚠️ {cls.name}: la revisión falló ({err[:200]}).\n"
+                       f"Reintento en {wait_min:g} min, hasta {retries} veces.")
+        time.sleep(wait_min * 60)
+    return status
 
 
 def deliver(tg: Telegram | None, item: Item, files: list[Path], prefix: str = "🆕 IM") -> None:
@@ -571,9 +603,10 @@ def main() -> int:
     tg = Telegram(token, chat) if token and chat else None
     state = State(STATE_DIR / "im.db")
     statuses = {}
-    for slug in ([args.fuente] if args.fuente else SOURCES):
+    slugs = [args.fuente] if args.fuente else sorted(SOURCES, key=lambda k: getattr(SOURCES[k], "retry", False))
+    for slug in slugs:
         cls = SOURCES[slug]
-        statuses[cls.name] = run_source(cls, state, tg, session, args)
+        statuses[cls.name] = run_with_retries(cls, state, tg, session, args)
     msg = no_news_message(statuses, now_local())
     if msg:
         log.info(msg.replace("\n", " | "))

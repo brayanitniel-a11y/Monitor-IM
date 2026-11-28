@@ -14,4 +14,5 @@ Nice=15
 IOSchedulingClass=idle
 CPUQuota=40%
 MemoryMax=512M
-TimeoutStartSec=30min
+# 3 reintentos x 10 min de ISSSTE + descargas
+TimeoutStartSec=75min

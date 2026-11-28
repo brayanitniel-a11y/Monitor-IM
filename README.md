@@ -32,7 +32,8 @@ La primera vez que corre cada fuente registra todo lo ya publicado **sin mandar 
 - **Sin IM nuevas:** `SIN NOVEDAD EN IM ISSSTE, IMSS` (solo las fuentes que corresponden) y `Revisión: dd/mm/aaaa hh:mm` en hora de México (`TZ_NAME` en `.env` para cambiarla). Una fuente que falló no se reporta como "sin novedad": sale como `⚠️ No se pudo revisar`.
 - **Archivo que pesa más de lo que permite Telegram (50 MB):** no se descarga al servidor; llega el aviso con el **enlace de descarga**.
 - **No se pudo descargar una IM:** aviso con el error (la 1.ª vez y a la 6.ª) y reintento en cada revisión.
-- **Una fuente falla 3 revisiones seguidas:** aviso una sola vez.
+- **ISSSTE falla (listado o descarga):** avisa una vez ("reintento en 10 min") y vuelve a intentar a los **10 minutos, hasta 3 veces** (`ISSSTE_REINTENTOS`, `ISSSTE_REINTENTO_MIN`). Un reintento repite solo lo pendiente; lo ya enviado no se manda otra vez. Si se agotan, queda como `⚠️ No se pudo revisar: ISSSTE` y se vuelve a intentar en la siguiente hora programada. Mientras reintenta, IMSS ya se revisó y reportó, y la corrida puede durar hasta ~35 min.
+- **Una fuente falla 3 revisiones seguidas** (ya agotados los reintentos): aviso una sola vez.
 
 ## Limpieza de archivos
 

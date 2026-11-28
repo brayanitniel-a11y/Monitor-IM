@@ -201,6 +201,122 @@ def test_deliver_enlace_si_excede():
     assert "80 MB" in tg.msgs[0] and "https://cdn.example/im/IM%20CSG%200104.zip" in tg.msgs[0], tg.msgs[0]
 
 
+class _TG:
+    def __init__(self): self.msgs, self.docs = [], []
+    def message(self, t): self.msgs.append(t)
+    def document(self, p, c): self.docs.append(p.name)
+
+
+class _Args:
+    dry_run = False
+
+
+def _isste_items(*keys):
+    return [m.Item("ISSSTE", f"/issste/documentos/{k}", f"IM {k}", f"https://x/{k}") for k in keys]
+
+
+def test_issste_reintenta_y_se_recupera():
+    """Falla el listado 2 veces y a la 3.ª funciona: 3 intentos, espera de 10 min entre ellos, un solo aviso."""
+    with tempfile.TemporaryDirectory() as d:
+        m.DOWNLOAD_DIR = Path(d) / "dl"
+        st, tg = m.State(Path(d) / "t.db"), _TG()
+        st.mark(_isste_items("viejo")[0], "baseline")
+        llamadas, esperas = [], []
+
+        def listar(self, **kw):
+            llamadas.append(1)
+            if len(llamadas) < 3:
+                raise requests_exc("ConnectTimeout")
+            return _isste_items("viejo")
+
+        requests_exc = lambda msg: RuntimeError(msg)
+        with mock.patch.object(m.Issste, "list_items", listar), \
+                mock.patch.object(m.time, "sleep", lambda s: esperas.append(s)), \
+                mock.patch.object(m, "polite_pause", lambda: None):
+            status = m.run_with_retries(m.Issste, st, tg, None, _Args)
+        assert status == "sin_novedad", status
+        assert len(llamadas) == 3 and esperas == [600, 600], (llamadas, esperas)
+        assert len([t for t in tg.msgs if "Reintento en 10 min" in t]) == 1, tg.msgs
+        assert not any("falló 3 revisiones" in t for t in tg.msgs)
+        assert st.db.execute("SELECT fails FROM health WHERE source='ISSSTE'").fetchone()[0] == 0
+
+
+def test_issste_agota_reintentos_sin_bucle():
+    """Siempre falla: 1 intento + 3 reintentos y se detiene; cuenta como UNA revisión fallida."""
+    with tempfile.TemporaryDirectory() as d:
+        m.DOWNLOAD_DIR = Path(d) / "dl"
+        st, tg = m.State(Path(d) / "t.db"), _TG()
+        st.mark(_isste_items("viejo")[0], "baseline")
+        llamadas, esperas = [], []
+
+        def listar(self, **kw):
+            llamadas.append(1)
+            raise RuntimeError("ConnectTimeout")
+
+        with mock.patch.object(m.Issste, "list_items", listar), \
+                mock.patch.object(m.time, "sleep", lambda s: esperas.append(s)):
+            status = m.run_with_retries(m.Issste, st, tg, None, _Args)
+        assert status == "error"
+        assert len(llamadas) == 4 and esperas == [600, 600, 600], (len(llamadas), esperas)
+        assert st.db.execute("SELECT fails FROM health WHERE source='ISSSTE'").fetchone()[0] == 1
+        assert len([t for t in tg.msgs if "Reintento en 10 min" in t]) == 1
+        msg = m.no_news_message({"ISSSTE": status}, m.now_local())
+        assert "No se pudo revisar: ISSSTE" in msg and "SIN NOVEDAD" not in msg
+
+
+def test_issste_descarga_pendiente_se_reintenta_sin_duplicar():
+    """A se envía a la primera; B falla y se envía en el reintento. Nadie se manda dos veces."""
+    with tempfile.TemporaryDirectory() as d:
+        m.DOWNLOAD_DIR = Path(d) / "dl"
+        st, tg = m.State(Path(d) / "t.db"), _TG()
+        st.mark(_isste_items("viejo")[0], "baseline")
+        intentos_b = []
+
+        def fetch(self, item, dest):
+            if item.key.endswith("/b"):
+                intentos_b.append(1)
+                if len(intentos_b) == 1:
+                    raise RuntimeError("ReadTimeout")
+            dest.mkdir(parents=True, exist_ok=True)
+            f = dest / (item.key.rsplit("/", 1)[-1] + ".pdf")
+            f.write_bytes(b"x")
+            return [f]
+
+        with mock.patch.object(m.Issste, "list_items", lambda self, **kw: _isste_items("viejo", "a", "b")), \
+                mock.patch.object(m.Issste, "fetch_files", fetch), \
+                mock.patch.object(m.time, "sleep", lambda s: None), \
+                mock.patch.object(m, "polite_pause", lambda: None):
+            status = m.run_with_retries(m.Issste, st, tg, None, _Args)
+        assert status == "nuevas", status
+        assert sorted(tg.docs) == ["a.pdf", "b.pdf"], tg.docs  # una vez cada uno
+        assert not any("no pude descargar" in t for t in tg.msgs), tg.msgs  # sin alerta: se recuperó
+        assert st.db.execute("SELECT COUNT(*) FROM dlfail").fetchone()[0] == 0
+
+
+def test_imss_no_reintenta_y_dry_run_tampoco():
+    with tempfile.TemporaryDirectory() as d:
+        st, tg = m.State(Path(d) / "t.db"), _TG()
+        st.mark(m.Item("IMSS", "x", "X"), "baseline")
+        esperas = []
+        with mock.patch.object(m.Imss, "_get", lambda self, url: ""), \
+                mock.patch.object(m.time, "sleep", lambda s: esperas.append(s)):
+            assert m.run_with_retries(m.Imss, st, tg, None, _Args) == "error"
+        assert esperas == []
+
+        class DryArgs:
+            dry_run = True
+        llamadas = []
+
+        def listar(self, **kw):
+            llamadas.append(1)
+            raise RuntimeError("x")
+
+        with mock.patch.object(m.Issste, "list_items", listar), \
+                mock.patch.object(m.time, "sleep", lambda s: esperas.append(s)):
+            m.run_with_retries(m.Issste, st, tg, None, DryArgs)
+        assert len(llamadas) == 1 and esperas == []
+
+
 def test_only_new_and_baseline():
     with tempfile.TemporaryDirectory() as d:
         st = m.State(Path(d) / "t.db")
